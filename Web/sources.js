@@ -43,7 +43,13 @@
   }
  ];
 
- const VALID_IDS = new Set(SOURCE_ITEMS.map(item => item.id));
+ const WINDOWS_COPY = {
+  codex: {desc: '使用工作台专属会话或临时执行。不会接管 Codex 桌面对话。'},
+  gravity: {sub: '官方 agy.exe', scope: '独立 CLI', desc: '每次独立执行，不绑定桌面会话。临时协作时自动跳过。'},
+  cage: {name: 'Claude Cage', sub: '', scope: '仅限 macOS', desc: 'Windows 不支持 Claude Cage，也不会接入本机 Claude。'}
+ };
+ const validIds = new Set(SOURCE_ITEMS.map(item => item.id));
+ const available = id => supportedSource(id) && validIds.has(id);
 
  const state = {
   required: false,
@@ -65,7 +71,7 @@
 
  function readSavedSources(prefs) {
   const list = prefs && Array.isArray(prefs.sources) ? prefs.sources : [];
-  return list.filter(id => VALID_IDS.has(id));
+  return list.filter(available);
  }
 
  function candidates(){
@@ -86,10 +92,12 @@
   </select></label>`;
  }
 
- function renderRow(item) {
+ function renderRow(source) {
+  const item = onWindows() ? { ...source, ...WINDOWS_COPY[source.id] } : source;
+  const disabled = !available(item.id);
   const checked = state.selected.has(item.id);
-  return `<label class="srcRow ${checked ? 'isSelected' : ''}" data-src-row="${item.id}">
-   <input class="srcCheckInput" type="checkbox" data-source="${item.id}" ${checked ? 'checked' : ''} aria-label="${escHtml(item.name)}">
+  return `<label class="srcRow ${checked ? 'isSelected' : ''}" data-src-row="${item.id}" ${disabled ? 'aria-disabled="true"' : ''}>
+   <input class="srcCheckInput" type="checkbox" data-source="${item.id}" ${disabled ? 'disabled' : ''} ${checked ? 'checked' : ''} aria-label="${escHtml(item.name)}" aria-describedby="source-desc-${item.id}">
    <span class="srcCheckVisual" aria-hidden="true">${iconMarkup('check', 12)}</span>
    <span class="srcBadge ${item.id}" aria-hidden="true">${iconMarkup(item.icon, 16)}</span>
    <span class="srcInfo">
@@ -98,7 +106,7 @@
      ${item.sub ? `<span class="srcSub">${escHtml(item.sub)}</span>` : ''}
      <span class="srcScopeTag">${escHtml(item.scope)}</span>
     </span>
-    <span class="srcDesc">${escHtml(item.desc)}</span>
+    <span class="srcDesc" id="source-desc-${item.id}">${escHtml(item.desc)}</span>
    </span>
   </label>`;
  }
@@ -131,7 +139,7 @@
    : (typeof cancelBtn === 'function' ? cancelBtn() : '<button type="button" class="soft" data-act="dismiss">取消</button>');
   const saveText = state.saving ? '正在保存…' : (state.required ? '保存并继续' : '保存');
   return `<div class="srcFootStatus" aria-live="polite">
-   <span>已选 <b id="srcCount">${count}</b> / ${SOURCE_ITEMS.length}</span>
+   <span>已选 <b id="srcCount">${count}</b> / ${SOURCE_ITEMS.filter(item=>supportedSource(item.id)).length}</span>
    ${count === 0 ? '<span class="srcFootWarn">请至少勾选 1 项</span>' : defaultLeader()}
   </div>
   ${cancelMarkup}
@@ -146,7 +154,7 @@
    if (!row) continue;
    const checked = state.selected.has(item.id);
    row.classList.toggle('isSelected', checked);
-   row.querySelector('input').disabled=state.saving;
+   row.querySelector('input').disabled=state.saving||!available(item.id);
   }
   const foot = document.querySelector('#overlay .modal.srcModal .modalFoot');
   if (foot) foot.innerHTML = renderFooter();
@@ -180,7 +188,7 @@
   }
   if (!input || input.tagName !== 'INPUT' || !input.dataset.source) return;
   const id = input.dataset.source;
-  if (!VALID_IDS.has(id)) return;
+  if (state.saving || !available(id)) { input.checked = state.selected.has(id); return; }
   if (input.checked) state.selected.add(id);
   else state.selected.delete(id);
   if (state.selected.size > 0 && state.error) state.error = '';
@@ -195,7 +203,7 @@
  }
 
  function onModalKeydown(e) {
-  if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  if (!e.isComposing && e.key === 'Enter' && commandKey(e)) {
    e.preventDefault();
    handleSave();
   }

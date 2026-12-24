@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from adapters import local, dsh
+from adapters import local, dsh, wincli
 from common import PROVIDER, check, clean, stamp
 from roster import normalize_sources, SOURCES
 from sources import SourceSelection
@@ -34,8 +34,16 @@ def settings_for(name, raw, *, require_model=False):
     check(isinstance(path, str) and len(path) <= 1024 and not re.search(r"[\x00-\x1f]", path),
           "请填写 dsh 的绝对路径，或留空自动查找。")
     path = path.strip()
-    check(not path or (Path(path).is_absolute() and Path(path).name in ("dsh", "bin.js")),
-          "请填写 dsh 或官方包中 lib/bin.js 的绝对路径。")
+    if wincli.IS_WINDOWS:
+        from winpaths import local_absolute
+        # Only the official script; dsh.cmd/.ps1 shims would need a shell.
+        check(not path or (local_absolute(path) and
+                           path.replace("/", "\\").casefold().endswith("\\lib\\bin.js")),
+              "请填写官方包中 lib\\bin.js 的本机绝对路径，"
+              "例如 %APPDATA%\\npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js。")
+    else:
+        check(not path or (Path(path).is_absolute() and Path(path).name in ("dsh", "bin.js")),
+              "请填写 dsh 或官方包中 lib/bin.js 的绝对路径。")
     check(not model or dsh.valid_model(model), "请检查 DeepSeek 模型 ID。")
     return dict(enabled=enabled, model=model, path=path)
 
@@ -54,6 +62,8 @@ def validated(raw, *, saving=False):
 
 def find_runtime(directory, requested=""):
     """Resolve only the official npm layout, never an executable from a workspace PATH."""
+    if wincli.IS_WINDOWS:
+        return find_windows_runtime(directory, requested)
     bins = [Path.home()/".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
     pinned = directory / "runtimes" / RUNTIME / "node_modules/@deepseek-ai/dsh/lib/bin.js"
     candidates = [Path(requested)] if requested else [pinned, *(b/"dsh" for b in bins)]
@@ -71,6 +81,29 @@ def find_runtime(directory, requested=""):
                 return dict(path=str(executable), node=str(node.resolve()), version=clean(meta["version"], 40))
         except (OSError, ValueError, RuntimeError, AttributeError):
             continue
+    return {}
+
+
+def find_windows_runtime(directory, requested="", env=None):
+    """Pinned runtime, %APPDATA%\\npm global package or an explicit official bin.js,
+    always run by a node.exe from an official Node.js install location."""
+    if requested and not wincli.is_local_absolute(requested):
+        return {}
+    tail = ("node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+    if requested:
+        candidates = [Path(requested)]
+    else:
+        candidates = [Path(directory, "runtimes", RUNTIME, *tail)]
+        appdata = wincli.known_dir("APPDATA", env)
+        if appdata:
+            candidates.append(Path(appdata, "npm", *tail))
+    node = wincli.trusted_node(env)
+    if not node:
+        return {}
+    for candidate in candidates:
+        found = wincli.official_script(candidate, "@deepseek-ai/dsh", ("lib", "bin.js"))
+        if found:
+            return dict(path=str(found[0]), node=node, version=clean(found[1], 40))
     return {}
 
 
@@ -138,6 +171,9 @@ class Preferences(SourceSelection):
         name = b["provider"]
         if not self.selected_member(b):
             return f"{PROVIDER.get(name, '此来源')} 未接入，请从接入清单中勾选或更换成员。"
+        if wincli.IS_WINDOWS and (b.get("attached") or b.get("session") and
+                (name != "codex" or b["session"] != b.get("windowsOwnedSession"))):
+            return "Windows 只支持工作台创建的专属会话，请清除原绑定。"
         if self.private_mode:
             if name == "gravity":
                 return "Antigravity 暂无临时会话，已在临时协作中排除。"

@@ -66,6 +66,14 @@
  background:color-mix(in srgb,var(--honeyBg) 42%,var(--bg));
  border-color:color-mix(in srgb,var(--gold) 45%,var(--line));
 }
+.srcRow[aria-disabled="true"]{
+ cursor:default;
+ border-color:var(--hair);
+ background:var(--bg);
+}
+.srcRow[aria-disabled="true"] .srcName{color:var(--muted)}
+.srcRow[aria-disabled="true"] .srcBadge{filter:grayscale(1);opacity:.65}
+.srcRow[aria-disabled="true"] .srcCheckVisual{background:var(--sub);border-color:var(--line)}
 .srcRow:has(.srcCheckInput:focus-visible){
  outline:3px solid color-mix(in srgb,var(--gold) 48%,transparent);
  outline-offset:1px;

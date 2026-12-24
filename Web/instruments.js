@@ -57,7 +57,7 @@ function tokenInstrument(){
  });
  const ring=slices.length?`conic-gradient(${slices.join(',')})`:'var(--line)';
  const label=count?compact(sum):'—';
- const hint=count?'累计 '+num(sum)+' Token，含已接入会话的历史。'+
+ const hint=count?'累计 '+num(sum)+(onWindows()?' Token。':' Token，含已接入会话的历史。')+
   parts.map(v=>v.name+' '+num(v.value)+' ('+percent(100*v.value/sum)+')').join(' · '):'尚无 Token 记录。查看成员用量';
  return btn('metricsDetail',`<span class="tokenRing" style="--ring:${ring}" aria-hidden="true">${ico('bars',16)}</span>
   <span class="tokenCopy"><small>累计 Token</small><b>${label}</b></span>`,'usage','instrument tokenInstrument',hint);
@@ -145,6 +145,7 @@ let lastExpiredReport='';
 function recheckExpiredReport(send=post){
  if(!S.root||S.busy||document.hidden)return;
  const now=Date.now(),expired=barProviders.flatMap(key=>{
+  if(!supportedSource(key))return [];
   const d=S.providers[key];
   if(!d?.limitUntil||d.loading||d.refreshing||d.quotaLoading||!d.limits?.length)return [];
   return d.limitUntil<=now||!validLimits(d).length?[key+':'+d.limitUntil]:[];

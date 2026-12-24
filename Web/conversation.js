@@ -244,7 +244,7 @@ function changeSupervisor(id){
     <small>${h(labelOf(b))}</small></span>${chip('Supervisor','active')}</div>
     <p>由这位成员负责拆分任务和汇总，${h(prior.name)} 改为只读 Worker。各自保留模型和会话，不交换历史。</p>
     ${b.write?'<p class="fine">新主管将失去写入权限。需要修改文件时，请为其他 Worker 单独开启。</p>':''}
-    ${b.attached||b.provider==='gravity'?'<p class="fine">主控消息将发送到原客户端并沿用其权限。</p>':''}
+    ${onWindows()&&b.provider==='gravity'?'<p class="fine">Antigravity 将通过官方 CLI 独立执行每次任务。</p>':b.attached||b.provider==='gravity'?'<p class="fine">主控消息将发送到原客户端并沿用其权限。</p>':''}
     ${textSource(b.provider)?'<p class="fine">该主管只接收文字，读取和修改文件由有工具的成员负责。</p>':''}`,
     ()=>{if(S.root===root)post('promote',{id,previous:prior.id})},'设为主管');
 }
@@ -279,6 +279,10 @@ function composeRecipient(dest){
 }
 function sessionLabel(b,temporary){
  if(textSource(b.provider))return '临时文字推理';
+ if(onWindows()){
+  if(b.provider==='gravity')return '独立 CLI';
+  return temporary?'临时执行':b.session?'沿用专属会话':'新专属会话';
+ }
  if(b.attached||b.provider==='peer')return '已接入的原会话';
  if(b.provider==='gravity')return b.session?'沿用项目会话':'首次建立项目会话';
  if(temporary)return b.codexInUse?'临时执行 · 原窗口已打开':'临时执行';
@@ -299,7 +303,7 @@ function confirmPipeline(nodes,dispatch){
    <p>${h(pathName(root))} · ${nodes.length} 位成员。所有步骤收进主对话，临时执行不会另建常驻对话。</p>
    ${skipped.length?`<p class="fine">本次将跳过未接入或不兼容的成员及下级 · ${h(skipped.map(b=>b.name).join('、'))}</p>`:''}
    <div class="autoRoster pipelineRoster">${roster}</div>
-   <p class="fine">各成员使用自己的模型额度，下游会收到上游公开成果。原会话与 Antigravity 沿用客户端权限。已配对成员需主动接收并回复。</p>`,
+   <p class="fine">各成员使用自己的模型额度，下游会收到上游公开成果。${onWindows()?'只有获准的 Worker 可以修改项目文件。':'原会话与 Antigravity 沿用客户端权限。已配对成员需主动接收并回复。'}</p>`,
    ()=>{if(root===S.root)dispatch(null,{...room,...scope,follow:follow?.id||''})},'确认启动');
 }
 function confirmDispatch(dispatch){
@@ -327,7 +331,7 @@ function confirmDispatch(dispatch){
    ${art(b,false)}<span class="choiceBody"><b class="clip">${h(b.name)} ${b===owner?' · 负责人':''}</b>
    <small class="clip">${h(roles[b.role])} · ${h(provider(b))} · ${h(describe(b))}</small></span>
    <span class="choicePolicy">${issue(b)?'不派工':b.write?'可修改':'只读分工'}</span></label>`).join('')}</div>
-  <p class="fine">勾选成员供负责人分派，最多 8 步、10 轮。临时执行不会另建常驻对话。只有实际调用才消耗额度。原会话与 Antigravity 沿用客户端权限。</p>`,
+  <p class="fine">勾选成员供负责人分派，最多 8 步、10 轮。临时执行不会另建常驻对话。只有实际调用才消耗额度。${onWindows()?'':'原会话与 Antigravity 沿用客户端权限。'}</p>`,
   ()=>{
    if(root!==S.root)return;
    const members=choices.filter(el=>el.checked).map(el=>el.dataset.person);

@@ -92,6 +92,13 @@
  function isValidAbsolutePath(raw) {
   const text = String(raw || '').trim();
   if (!text) return true;
+  if (onWindows()) {
+   // The engine verifies the actual npm package. Never suggest a shell wrapper.
+   if (!/^[a-z]:[\\/]/i.test(text)) return false;
+   const parts = text.slice(3).split(/[\\/]/);
+   return parts.slice(-2).join('/').toLowerCase() === 'lib/bin.js'
+    && parts.every(part => part && !/[. ]$|[\x00-\x1f<>:"|?*]/.test(part));
+  }
   if (!text.startsWith('/')) return false;
   return !/[\0\r\n]/.test(text);
  }
@@ -201,7 +208,7 @@
     <div class="prefRow">
      <div class="prefRowText">
       <div class="prefRowTitle">临时协作</div>
-      <div class="prefRowDesc">Codex 与 Claude Cage 使用临时会话，不向已绑定窗口投递。Antigravity 与外部成员不参与。保留工作台历史，不删除原有会话。</div>
+      <div class="prefRowDesc">${onWindows()?'Codex 使用临时会话，保留工作台历史和原有专属会话。Antigravity 不参与临时协作。':'Codex 与 Claude Cage 使用临时会话，不向已绑定窗口投递。Antigravity 与外部成员不参与。保留工作台历史，不删除原有会话。'}</div>
      </div>
      ${renderSwitch('prefPrivateMode', d.privateMode, '临时协作')}
     </div>
@@ -310,9 +317,9 @@
     </div>
     <div class="prefField">
      <label class="prefFieldLabel" for="prefDshPath"><span>绝对路径（选填）</span></label>
-     <input id="prefDshPath" class="prefInputMono" type="text" maxlength="320" value="${escapeAttr(dsh.path)}" placeholder="留空自动查找官方 dsh 命令" spellcheck="false" autocomplete="off">
+     <input id="prefDshPath" class="prefInputMono" type="text" maxlength="320" value="${escapeAttr(dsh.path)}" placeholder="${onWindows()?'留空自动查找，或输入官方包中 lib\\bin.js 的路径':'留空自动查找官方 dsh 命令'}" spellcheck="false" autocomplete="off">
      ${pathError}
-     <div class="prefFieldHint">留空会查找本机的官方 npm 包。也可指定 <code>dsh</code> 或 <code>lib/bin.js</code> 的绝对路径。</div>
+     <div class="prefFieldHint">留空会查找本机的官方 npm 包。${onWindows()?'也可指定 <code>@deepseek-ai\\dsh\\lib\\bin.js</code> 的完整路径，不接受 .cmd 脚本。':'也可指定 <code>dsh</code> 或 <code>lib/bin.js</code> 的绝对路径。'}</div>
     </div>
     <div class="prefField">
      <label class="prefFieldLabel" for="prefDshModel"><span>模型（选填）</span></label>
@@ -472,7 +479,9 @@
  function validateDshPath() {
   const raw = String(state.draft.dsh.path || '').trim();
   if (!isValidAbsolutePath(raw)) {
-   state.fieldErrors.dshPath = '请填写以 / 开头的绝对路径，或留空自动查找官方 dsh。';
+   state.fieldErrors.dshPath = onWindows()
+    ? '请填写含盘符的官方 dsh 路径，以 lib\\bin.js 结尾，或留空自动查找。'
+    : '请填写以 / 开头的绝对路径，或留空自动查找官方 dsh。';
    return false;
   }
   state.fieldErrors.dshPath = '';
@@ -709,7 +718,7 @@
  }
 
  function onModalKeydown(e) {
-  if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  if (!e.isComposing && e.key === 'Enter' && commandKey(e)) {
    e.preventDefault();
    handleSave();
    return;

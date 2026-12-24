@@ -1,10 +1,16 @@
 # The Hivemind
 
-macOS 蜂群工作台。按自己的需要接入 **Codex、Antigravity、Claude Code（Claude Cage）、DeepSeek Harness（dsh）和本地模型**。Claude 只在 Debian 的 Cage 内运行。原来的 Agent Lens 独立保留。
+macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。按自己的需要接入 **Codex、Antigravity、Claude Code（Claude Cage）、DeepSeek Harness（dsh）和本地模型**。Claude 只在 Debian 的 Cage 内运行。原来的 Agent Lens 独立保留。
 
 打开窗口或查看已有记录无需向模型发任务。工作间可以是你选定的任意项目目录。
 
 ![四成员画布，采用离线示例数据](Docs/The-Hivemind.png)
+
+## Windows x64
+
+使用 `windows/port` 独立分支。在 Windows 上运行 `./Windows/build.ps1` 生成含 .NET 和 Python 的便携包。完整解压后打开 `The Hivemind.exe`，首次接入可选 Codex、Antigravity CLI、dsh 和本地模型。Windows 版暂不支持 Claude Cage、现有桌面对话绑定和外部配对，不会启用本机 Claude。详细要求、快捷键、构建和验收步骤见 [Windows 指南](Windows/README.md)。
+
+以下安装说明、桌面联动和 ⌘ 快捷键适用于 macOS。
 
 ## 从源码运行
 
@@ -350,3 +356,9 @@ Swarm Studio 更名为 The Hivemind，保留原应用标识、工作间、成员
 **更新内容**　通过安装版的 dsh 适配器向 DeepSeek 发出一次独立的短句请求，`deepseek-flash` 按要求返回 `HIVE_OK`。测试结束后清理临时目录，未更改工作间和接入配置。补充从干净检出构建应用的步骤。
 
 **实现方法与工具**　使用 Git 与 GitHub CLI 独立管理 The Hivemind 源码。提交范围限于应用、文档和测试等项目文件，排除工作间数据、凭据、构建目录和第三方运行时。
+
+### 同日补充 · Windows x64 预览版
+
+**更新内容**　增加独立的 Windows 桌面入口和便携构建。复用成员画布、主对话、岗位 Markdown、工作流与用量条。增加 Windows 文件监听、原生密钥框、额度浮窗、快捷键和个人数据目录。Windows 只允许工作台自身的 Codex 专属或临时会话，Antigravity 使用独立 CLI。未经选择的来源不探测。
+
+**实现方法与工具**　通过 The Hivemind 分派实现，Antigravity 编写进程通信和文件监听，Claude Cage 内的 Claude Code 负责路径、存储与命令行适配。使用 .NET 10 WinForms、WebView2、嵌入式 CPython、标准管道、FileSystemWatcher 和 Windows Job Object。`Tests/Windows` 通过独立测试宿主验证窗口和事件，`Tests/test_win_*.py` 以离线样例、临时工作间和回环服务验证协议与隔离。macOS 的 `verify.sh` 同步增加 Windows 界面模拟回归。

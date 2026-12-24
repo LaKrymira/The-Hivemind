@@ -16,17 +16,26 @@ Settings are supplied by the upper layer in ``bee["settings"]``:
 ``path`` (verified absolute path), ``node`` (absolute node path or ""),
 ``apiKey`` (credential for this turn or ""), ``model`` (selected model or "").
 This module never searches for executables or reads credential stores.
+
+Windows: only ``node.exe`` + the official ``lib/bin.js`` (no ``dsh.cmd``/shell),
+a hidden console (CREATE_NO_WINDOW) and a kill-on-close Job Object in place of
+a POSIX process group. The private environment adds SYSTEMROOT/WINDIR and
+points USERPROFILE/APPDATA/LOCALAPPDATA/TEMP into the private directory.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import ntpath
 import os
+from pathlib import Path
 import re
 import signal
 import tempfile
 from typing import Any, Callable
+
+from . import wincli, winjob
 
 DEFAULT_MODEL = "deepseek-flash"
 MAX_LINE_BYTES = 2 * 1024 * 1024
@@ -108,7 +117,7 @@ class Adapter:
     steer_supported = False
 
     def __init__(self, workspace: str, bee: dict, emit: Callable[[dict], None]) -> None:
-        # The workspace is intentionally never read or passed to dsh.
+        # Only used to exclude project-relative runtimes. Never passed to dsh.
         self.workspace = workspace
         self.bee = bee if isinstance(bee, dict) else {}
         self.emit = emit
@@ -184,6 +193,11 @@ class Adapter:
         node = s.get("node") or ""
         if not isinstance(node, str) or (node and ("\x00" in node or not os.path.isabs(node))):
             raise Exception("node 路径不是绝对路径，请在个性化设置中检查。")
+        if wincli.IS_WINDOWS:
+            command = wincli.dsh_command(self.workspace, path, node)
+            if not command:
+                raise Exception("请使用项目外的官方 DSH 包 lib/bin.js 和已安装的 node.exe，未发送凭据。")
+            node, path = command
 
         model = ""
         for candidate in (self.bee.get("model"), s.get("model")):
@@ -209,19 +223,27 @@ class Adapter:
             "state": "xdg/state",
             "runtime": "xdg/runtime",
         }
+        if wincli.IS_WINDOWS:
+            # Per-user profile folders that Node/npm consult on Windows.
+            names.update(appdata="home/AppData/Roaming", localappdata="home/AppData/Local")
         os.mkdir(os.path.join(root, "xdg"), 0o700)
         dirs: dict[str, str] = {}
         for k, rel in names.items():
-            p = os.path.join(root, rel)
+            p = os.path.join(root, *rel.split("/"))
+            if k == "appdata":
+                os.mkdir(os.path.dirname(p), 0o700)
             os.mkdir(p, 0o700)
             dirs[k] = p
         patch_path = os.path.join(root, PATCH_NAME)
         body = json.dumps(build_patch(model), ensure_ascii=False, indent=2) + "\n"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_BINARY", 0))
         fd = os.open(patch_path, flags, 0o600)
         try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # Python 3.12 has no os.fchmod on Windows; the per-user temp ACL applies there.
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 fd = -1
                 fh.write(body)
         finally:
@@ -232,6 +254,8 @@ class Adapter:
 
     @staticmethod
     def _env(dirs: dict[str, str], node: str, key: str) -> dict[str, str]:
+        if wincli.IS_WINDOWS:
+            return Adapter._windows_env(dirs, node, key)
         path_entries: list[str] = []
         if node:
             path_entries.append(os.path.dirname(node))
@@ -254,6 +278,37 @@ class Adapter:
         }
 
     @staticmethod
+    def _windows_env(dirs: dict[str, str], node: str, key: str, sysroot: str | None = None) -> dict[str, str]:
+        """Same isolation as POSIX; nothing inherited except the fixed system root."""
+        sysroot = sysroot or wincli.system_root()
+        path_entries = [ntpath.dirname(node)] if node else []
+        system32 = sysroot.rstrip("\\/") + "\\System32"
+        if system32 not in path_entries:
+            path_entries.append(system32)
+        return {
+            "HOME": dirs["home"],
+            "USERPROFILE": dirs["home"],
+            "APPDATA": dirs["appdata"],
+            "LOCALAPPDATA": dirs["localappdata"],
+            "DSH_HOME": dirs["dsh"],
+            "TMPDIR": dirs["tmp"],
+            "TEMP": dirs["tmp"],
+            "TMP": dirs["tmp"],
+            "XDG_CONFIG_HOME": dirs["config"],
+            "XDG_CACHE_HOME": dirs["cache"],
+            "XDG_DATA_HOME": dirs["data"],
+            "XDG_STATE_HOME": dirs["state"],
+            "XDG_RUNTIME_DIR": dirs["runtime"],
+            # Node/libuv and Windows crypto need these to start.
+            "SYSTEMROOT": sysroot,
+            "WINDIR": sysroot,
+            "PATH": ";".join(path_entries),
+            "DEEPSEEK_API_KEY": key,
+            "DSH_PERMISSION_MODE": "read-only",
+            "DSH_TELEMETRY_DISABLED": "1",
+        }
+
+    @staticmethod
     def _argv(path: str, node: str, patch: str) -> list[str]:
         base = [node, path] if node else [path]
         return base + [
@@ -268,6 +323,8 @@ class Adapter:
     async def _run_turn(self, prompt: str, cfg: dict[str, str]) -> str:
         turn = _Turn()
         data = (prompt if prompt.endswith("\n") else prompt + "\n").encode("utf-8")
+        if wincli.IS_WINDOWS and Path(tempfile.gettempdir()).resolve().is_relative_to(Path(self.workspace).resolve()):
+            raise _DshError("DSH 临时目录位于项目内，未启动程序或发送凭据。")
         with tempfile.TemporaryDirectory(prefix="hivemind-dsh-", ignore_cleanup_errors=True) as root:
             try:
                 dirs = self._prepare(root, cfg["model"])
@@ -277,7 +334,7 @@ class Adapter:
             argv = self._argv(cfg["path"], cfg["node"], dirs["patch"])
             self._emit({"type": "status", "text": "DSH 只读运行中"})
             try:
-                proc = await asyncio.create_subprocess_exec(
+                proc = await winjob.spawn(
                     *argv,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
@@ -286,7 +343,7 @@ class Adapter:
                     env=env,
                     start_new_session=True,
                 )
-            except (OSError, ValueError):
+            except (OSError, ValueError, NotImplementedError):
                 raise _DshError("无法启动 DSH，请在个性化设置中检查程序路径。") from None
             self._proc = proc
             writer = asyncio.create_task(self._feed(proc, data))
@@ -302,11 +359,12 @@ class Adapter:
                         f"DSH 运行超过 {int(self.timeout)} 秒未完成，已终止本轮（未自动重试）。"
                     ) from None
             finally:
-                writer.cancel()
-                await asyncio.gather(writer, return_exceptions=True)
                 try:
+                    writer.cancel()
+                    await asyncio.gather(writer, return_exceptions=True)
                     await self._terminate(proc)
                 finally:
+                    winjob.release(proc)
                     self._proc = None
         return self._result(turn, rc, cfg["key"])
 
@@ -468,6 +526,15 @@ class Adapter:
         raise _DshError("DSH 未返回本轮最终答复。")
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
+        if wincli.IS_WINDOWS:
+            if proc.returncode is None:
+                try:
+                    await winjob.stop(proc)
+                except OSError:
+                    raise _DshError("无法确认 DSH 已停止，请在任务管理器核对。") from None
+            else:
+                winjob.release(proc)
+            return
         pgid = proc.pid
         if proc.returncode is None:
             self._signal_group(pgid, proc, signal.SIGTERM)

@@ -1,6 +1,5 @@
-"""Private stdio session owned by the local WebKit host, never a web server."""
+"""Private stdio session owned by the native desktop host."""
 import asyncio
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -21,13 +20,31 @@ def send(message):
     sys.stdout.buffer.flush()
 
 
+def lock_instance(file):
+    """The handle lives as long as the host. The OS drops the lock on exit."""
+    if os.name == "nt":
+        import msvcrt
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+async def read_windows_pipe():
+    # WinForms creates synchronous anonymous pipes. A blocking read in a worker
+    # thread keeps ProactorEventLoop available for model clients. No polling.
+    return await asyncio.to_thread(sys.stdin.buffer.readline, 2_000_001)
+
+
 async def main():
     os.umask(0o077)
     store = Store()
-    lock = (store.directory / "launch.lock").open("a")
+    lock = (store.directory / "launch.lock").open("a+b")
     try:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        lock_instance(lock)
+    except (BlockingIOError, PermissionError):
+        lock.close()
         send(dict(type="fatal", text="另一个 The Hivemind 正在运行，请返回原窗口。"))
         return
     # Do not expose a launch-time credential to unrelated provider subprocesses.
@@ -42,17 +59,23 @@ async def main():
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=2_000_000)
     transport = None
-    if stat.S_ISREG(os.fstat(0).st_mode):
-        reader.feed_data(sys.stdin.buffer.read(2_000_000))
-        reader.feed_eof()
+    if os.name == "nt":
+        read_line = read_windows_pipe
     else:
-        transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, reader.feed_eof)
+        if stat.S_ISREG(os.fstat(0).st_mode):
+            reader.feed_data(sys.stdin.buffer.read(2_000_000))
+            reader.feed_eof()
+        else:
+            transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, reader.feed_eof)
+        read_line = reader.readline
     try:
         await app.update_relay()
         send(dict(type="engine", ready=True))
-        while line := await reader.readline():
+        while line := await read_line():
+            if len(line) > 2_000_000:
+                raise ValueError("单条命令超过大小限制。")
             incoming = {}
             try:
                 incoming = json.loads(line)
