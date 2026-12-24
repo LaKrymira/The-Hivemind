@@ -8,12 +8,12 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ## Windows x64
 
-[下载 1.5.0 Windows x64 基线包](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335/artifacts/17753441143) · [查看测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335) · [安装和构建说明](Windows/README.md)
+[下载 1.5.1 Windows x64 便携包](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240/artifacts/17755780090) · [查看测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240) · [安装和构建说明](Windows/README.md)
 
-该测试包来自 `windows/port`，下载可能需要登录 GitHub。产物保留至 2027-01-23 08:56 UTC。外层解压后请核对内层 `The-Hivemind-1.5.0-win-x64.zip` 的 SHA-256，再完整解压并打开 `The Hivemind.exe`。测试包未签名，需要系统已安装 WebView2。也可从本分支运行 `./Windows/build.ps1` 自行构建。
+该测试包来自 `windows/port`，下载可能需要登录 GitHub。产物保留至 2027-01-23 09:21 UTC。外层解压后请核对内层 `The-Hivemind-1.5.1-win-x64.zip` 的 SHA-256，再完整解压并打开 `The Hivemind.exe`。测试包未签名，需要系统已安装 WebView2。也可从本分支运行 `./Windows/build.ps1` 自行构建。
 
 ```text
-dc27186e2567b0e0ab248160ef5f5ccf3c7ed34ac3d8d3bcf95f3b8aa9c7bc50
+67413e1a090d2c8e8d3f33ff7590116fb81c59b4aec318fed9718438fb07a028
 ```
 
 首次接入可选 Codex、Antigravity CLI、dsh 和本地模型。Windows 版暂不支持 Claude Cage、现有桌面对话绑定和外部配对，不会启用本机 Claude。
@@ -25,7 +25,7 @@ dc27186e2567b0e0ab248160ef5f5ccf3c7ed34ac3d8d3bcf95f3b8aa9c7bc50
 在 Apple Silicon Mac 上准备 macOS 14 或更新版本、Xcode Command Line Tools 和 Python 3.11 或更新版本。已登录 GitHub CLI 且有仓库访问权限时，可执行以下命令。
 
 ```sh
-gh repo clone LaKrymira/The-Hivemind
+gh repo clone LaKrymira/The-Hivemind -- --branch windows/port
 cd The-Hivemind
 ./build.sh
 open "build/The Hivemind.app"
@@ -381,3 +381,7 @@ Swarm Studio 更名为 The Hivemind，保留原应用标识、工作间、成员
 **更新内容**　macOS 与 Windows 增加 DeepSeek Harness 的可用余额、充值余额和赠金。额度条、详情页、dsh 设置与悬浮窗共用同一份带时间的余额读数，区分查询中、缺少密钥、余额不足、查询失败及上次读数。保留独立 Token 统计，金额不转换为订阅百分比。
 
 **实现方法与工具**　`Engine/balance.py` 通过 Python 标准库直接向官方 `GET /user/balance` 发送 HTTPS 查询，不跟随跳转。使用十进制原文显示金额。用户录入密钥、手动刷新和 dsh 任务结束会触发查询，同时完成的任务合并刷新。打开工作间、回到前台时按需检查。切换账户后丢弃旧请求的结果。仅在 UI 快照中加入经过字段筛选的金额，不进入工作间记录、岗位说明和模型输入。用模拟 HTTPS 响应、WKWebView、AppKit 和 WinForms 覆盖金额精度、币种、异常、撤销、并发与显示。
+
+**验证**　[1.5.1 的 Windows 构建与实测](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240)使用提交 `36538e7`，在 GitHub 托管的 Windows Server 2025 x64 上完成。Python 86 项通过、5 项平台专属检查跳过。15 项窗口及生命周期检查覆盖 WebView2 余额详情、原生浮窗的金额精度和过期状态、目录事件，以及将便携包解压到新目录后启动和退出。未在 Windows 10/11 物理机上测试。
+
+macOS 的 `./verify.sh` 通过 441 项 Python 测试、49 次 WebKit 渲染及 25 项原生联调，另有 4 项 Windows 专属检查跳过。两端余额测试均使用模拟响应，无需真实密钥。一次性构建完成后移除云端触发文件，保留可在 Windows 本机运行的构建与测试脚本。
