@@ -8,7 +8,15 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ## Windows x64
 
-使用 `windows/port` 独立分支。在 Windows 上运行 `./Windows/build.ps1` 生成含 .NET 和 Python 的便携包。完整解压后打开 `The Hivemind.exe`，首次接入可选 Codex、Antigravity CLI、dsh 和本地模型。Windows 版暂不支持 Claude Cage、现有桌面对话绑定和外部配对，不会启用本机 Claude。详细要求、快捷键、构建和验收步骤见 [Windows 指南](Windows/README.md)。
+[下载 Windows x64 测试包](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335/artifacts/17753441143) · [查看测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335) · [安装和构建说明](Windows/README.md)
+
+该测试包来自 `windows/port`，下载可能需要登录 GitHub。产物保留至 2027-01-23 08:56 UTC。外层解压后请核对内层 `The-Hivemind-1.5.0-win-x64.zip` 的 SHA-256，再完整解压并打开 `The Hivemind.exe`。测试包未签名，需要系统已安装 WebView2。也可从本分支运行 `./Windows/build.ps1` 自行构建。
+
+```text
+dc27186e2567b0e0ab248160ef5f5ccf3c7ed34ac3d8d3bcf95f3b8aa9c7bc50
+```
+
+首次接入可选 Codex、Antigravity CLI、dsh 和本地模型。Windows 版暂不支持 Claude Cage、现有桌面对话绑定和外部配对，不会启用本机 Claude。
 
 以下安装说明、桌面联动和 ⌘ 快捷键适用于 macOS。
 
@@ -362,3 +370,7 @@ Swarm Studio 更名为 The Hivemind，保留原应用标识、工作间、成员
 **更新内容**　增加独立的 Windows 桌面入口和便携构建。复用成员画布、主对话、岗位 Markdown、工作流与用量条。增加 Windows 文件监听、原生密钥框、额度浮窗、快捷键和个人数据目录。Windows 只允许工作台自身的 Codex 专属或临时会话，Antigravity 使用独立 CLI。未经选择的来源不探测。
 
 **实现方法与工具**　通过 The Hivemind 分派实现，Antigravity 编写进程通信和文件监听，Claude Cage 内的 Claude Code 负责路径、存储与命令行适配。使用 .NET 10 WinForms、WebView2、嵌入式 CPython、标准管道、FileSystemWatcher 和 Windows Job Object。`Tests/Windows` 通过独立测试宿主验证窗口和事件，`Tests/test_win_*.py` 以离线样例、临时工作间和回环服务验证协议与隔离。macOS 的 `verify.sh` 同步增加 Windows 界面模拟回归。
+
+**验证**　[`6f275d7` 的一次性 Windows 原生测试](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335)在 GitHub 托管的 Windows Server 2025 x64 上通过。Python 用例 76 项通过、5 项仅适用于 macOS 或 POSIX。独立 WinForms 测试窗口验证首次接入、四成员画布、额度浮窗、中文路径、文件新增与改名删除、预览和设置保存。另将用户版解压到新目录，确认 WebView2 和内置 Python 实际启动，关闭窗口后引擎退出。测试固定回复来自离线样例和回环服务，未连接真实模型账号。未在 Windows 10/11 实体电脑上试用。编译器的 `MSB3277` 警告来自 WebView2 一并引用的 WPF 程序集与 `WindowsBase` 的版本差异，WinForms 运行测试通过。
+
+同一代码在 macOS 运行 `./verify.sh`，Python 431 项通过、4 项 Windows 专属检查跳过，46 次界面渲染、24 项原生联调和应用签名校验通过。一次性云端测试结束后移除触发文件，保留本地构建和验证脚本。
