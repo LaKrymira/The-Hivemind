@@ -208,6 +208,10 @@ class Preferences(SourceSelection):
         return spec
 
     def sync_extras(self):
+        # key_for also verifies that the approved runtime still matches.
+        binding = (self.keys.get("dsh") if self.source_enabled("dsh") and
+                   self.preferences["dsh"]["enabled"] and self.key_for("dsh") else None)
+        self.balance.bind(binding)
         for name in EXTRA:
             cfg = self.preferences[name]
             if not cfg["enabled"] or not self.source_enabled(name):

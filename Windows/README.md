@@ -1,4 +1,4 @@
-# The Hivemind · Windows x64 预览版
+# The Hivemind 1.5.1 · Windows x64 预览版
 
 目标环境为 Windows 10/11 x64。便携包内含 .NET 桌面运行库和嵌入式 Python。首次使用需要系统已安装 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。包内没有模型、账号、密钥、Node.js 或 Agent 客户端。此预览版未进行 Authenticode 签名，请从可信来源下载并核对校验值。
 
@@ -11,7 +11,7 @@
 5. 双击画布空白处或按 **Ctrl+N** 添加成员。用 **Ctrl+,** 打开偏好设置，**Ctrl+Shift+U** 切换额度悬浮窗，**Ctrl+Enter** 确认或提交。画布支持 Ctrl 加滚轮缩放和中键平移。
 
 ```powershell
-$zip = 'The-Hivemind-1.5.0-win-x64.zip'
+$zip = 'The-Hivemind-1.5.1-win-x64.zip'
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256" -Raw).Substring(0,64)) {
     throw 'SHA-256 mismatch'
 }
@@ -28,6 +28,14 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\Hivemind-preview
 | 本地模型 | 先运行兼容 OpenAI Chat Completions 的本机服务。填写回环地址及模型 ID，可通过模型列表测试连接。模型和服务由用户管理。 |
 | Claude Cage | 当前版本依赖 macOS 的 Cage，Windows 上禁用。不会查找或启用本机 Claude。 |
 
+### dsh 账户余额
+
+在 **Ctrl+, → DeepSeek Harness** 启用来源、保存官方程序路径，并在原生输入框中录入自己的 DeepSeek 密钥。顶部额度条显示币种和可用余额。点击金额或进入右侧 **额度** 查看充值余额、赠金和更新时间。在额度浮窗中将鼠标移到金额上也能查看明细。**刷新余额** 无需打开工作间，只查这个账户。
+
+工作台向 [DeepSeek 官方余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/) 发送只读查询，不调用对话模型。金额按 CNY 和 USD 分开显示。录入密钥时查询一次，dsh 执行后合并刷新。打开工作间或回到前台会按需重查。空闲时不定时联网。查询失败或样本超过 15 分钟后，保留的金额标为上次读数。密钥和余额均不写入项目历史，切换或移除密钥会清除上个账户的读数。
+
+### 客户端与工作间
+
 npm 启动器只通过官方安装目录中的 `node.exe` 启动，不能选择 `.cmd` 或 `.ps1`。不支持 macOS 的 Unix Socket、外部配对、已打开对话的双向转发或桌面观察。模型的登录、权限、支持的命令和版本由本机客户端决定。界面区分上次上报与当前上下文。未上报的额度保持未知。
 
 默认仅 Supervisor 向用户回复，组员仍可在主任务中展开查看。新项目默认只读。需要改文件时仅给可信的 Codex 或 Antigravity Worker 勾选写入权限，并检查客户端自身的权限策略。本地模型和 dsh 仅接收必要的文本。专属会话和独立 CLI 的服务端记录遵循各客户端策略。
@@ -43,6 +51,6 @@ npm 启动器只通过官方安装目录中的 `node.exe` 启动，不能选择 
 ./Tests/Windows/verify.ps1
 ```
 
-单独运行 `./Windows/build.ps1` 即可构建用户版。首次构建需下载 NuGet 包和 [Python 3.14.11 x64 官方嵌入式包](https://www.python.org/downloads/release/python-31411/)，脚本会先核对固定的 SHA-256。输出在 `build/windows/The-Hivemind-1.5.0-win-x64.zip` 及同名 `.sha256`。构建脚本会将之前的构建目录移到 `build/windows/previous-*`，便于手动回退。
+单独运行 `./Windows/build.ps1` 即可构建用户版。首次构建需下载 NuGet 包和 [Python 3.14.11 x64 官方嵌入式包](https://www.python.org/downloads/release/python-31411/)，脚本会先核对固定的 SHA-256。输出在 `build/windows/The-Hivemind-1.5.1-win-x64.zip` 及同名 `.sha256`。构建脚本会将之前的构建目录移到 `build/windows/previous-*`，便于手动回退。
 
 测试使用临时数据目录、固定回复的回环服务、模拟客户端和独立的 WinForms 测试程序，不调用付费模型。`-TestFreshRunner` 仅适用于新建的 GitHub 托管运行器，会多启动一次实际解压的用户版。测试程序、测试数据和截图均未装入便携包。

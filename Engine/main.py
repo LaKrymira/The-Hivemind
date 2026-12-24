@@ -11,6 +11,7 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Store, clean
 from studio import Studio
+from balance import read_official
 
 
 def send(message):
@@ -49,7 +50,7 @@ async def main():
         return
     # Do not expose a launch-time credential to unrelated provider subprocesses.
     key = os.environ.pop("DEEPSEEK_API_KEY", "").strip()
-    app = Studio(send, store=store, interactive=True)
+    app = Studio(send, store=store, interactive=True, balance_reader=read_official)
     if app.needs_setup:
         app.launch_key = key
     elif key and app.can_use_launch_key():

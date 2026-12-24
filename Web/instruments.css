@@ -230,3 +230,70 @@
 .quotaGroup[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr));flex:1 1 47%}
 .presenceStrip:not(:has(.presenceDesktop)){grid-template-columns:minmax(0,1fr) auto}
 
+/* Balances have no percentage scale. Keep each currency on its own line. */
+.quotaGroup[data-count="4"]{grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1.12fr) minmax(0,1.04fr);flex-basis:65%}
+.balanceInstrument{justify-content:center;gap:3px}
+@media(min-width:1060px){
+ .quotaGroup[data-count="3"]:has(>.gravity:first-child){grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr))}
+}
+@media(max-width:939px){
+ #instruments[data-mode="compact"] .quotaGroup[data-count="3"]:has(>.gravity:first-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+.balanceHeading,.balanceFigure,.balanceHead,.balanceTotal,.balanceParts{
+ display:flex;align-items:center;justify-content:space-between;gap:5px;min-width:0
+}
+.balanceHeading{font-size:12.5px;font-weight:620;line-height:16px}
+.balanceInstrument .balanceFlag{font-size:11px;font-weight:500}
+.balanceAlert .balanceFlag,.balanceAlert .balanceTotal b{color:var(--red)}
+.balanceMuted .balanceFlag{color:var(--tone)}
+.balanceFigures{min-width:0;display:grid;gap:1px}
+.balanceFigure{line-height:15px}
+.balanceFigure b{font-size:12.5px}
+.balanceFigure small{font-size:10.5px;letter-spacing:.15px}
+.balanceFigures .balanceFigure:only-child b{font-size:15px;line-height:20px}
+#instruments[data-mode="compact"] .quotaGroup[data-count="4"]{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1.2fr) minmax(0,1.25fr)}
+#instruments[data-mode="compact"] .quotaGroup[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+#instruments[data-mode="compact"] .quotaGroup[data-count="1"]{grid-template-columns:minmax(0,1fr)}
+#instruments[data-mode="compact"] .balanceInstrument{justify-content:space-between;gap:6px}
+#instruments[data-mode="compact"] .balanceHeading{flex-direction:column;align-items:flex-start;gap:0;line-height:12px;flex:none;font-size:11px}
+#instruments[data-mode="compact"] .balanceHeading :is(.brandGlyph,.balanceExtra),
+#instruments[data-mode="compact"] .quotaGroup[data-count="4"] .narrowSense{display:none}
+#instruments[data-mode="compact"] .balanceFlag{font-size:10px}
+#instruments[data-mode="compact"] .balanceFigures{gap:0;flex:1}
+#instruments[data-mode="compact"] .balanceFigure{gap:4px;line-height:12px}
+#instruments[data-mode="compact"] .balanceFigure b{font-size:11.5px;line-height:12px}
+@media(max-width:1280px){
+ .quotaGroup[data-count="4"] :is(.limitName .brandGlyph,.metricSense){display:none}
+ .quotaGroup[data-count="4"] .limitName{font-size:11.5px}
+}
+@media(max-width:1059px){
+ .quotaGroup[data-count="4"]{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.12fr) minmax(0,1.18fr);flex-basis:65%}
+ .quotaGroup[data-count="4"] .narrowSense{display:none}
+ .balanceInstrument{gap:2px;padding-block:2px}
+ .balanceFigure,.balanceHeading{line-height:13px}
+ .balanceFigure b{font-size:11.5px}
+ .balanceInstrument .balanceFlag{font-size:10px}
+}
+@media(max-width:909px){
+ #instruments[data-mode="compact"] .quotaGroup[data-count="4"] .signalTitle{gap:3px}
+ #instruments[data-mode="compact"] .quotaGroup[data-count="4"] .limitName{font-size:10.5px}
+ #instruments[data-mode="compact"] .quotaGroup[data-count="4"] .balanceFigure{gap:2px}
+ #instruments[data-mode="compact"] .quotaGroup[data-count="4"] .balanceFigure small{font-size:9.5px}
+}
+
+/* Reused in the quota sidebar and the live section of dsh settings. */
+.balancePanel{font-variant-numeric:tabular-nums;min-width:0}
+.balanceHead,.balanceParts,.balanceTotal{flex-wrap:wrap}
+.balanceHead strong{display:flex;align-items:center;gap:6px;font-size:13px}
+.balancePanel .balanceHead .mini{margin:0;padding:5px 7px;font-size:11.5px}
+.balanceBody{display:grid;gap:7px;margin-top:9px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.balanceBody .balanceFlag{font-weight:570}
+.balanceItem{min-width:0;display:grid;gap:4px}
+.balanceItem+.balanceItem{border-top:1px solid var(--hair);padding-top:7px}
+.balanceTotal{color:var(--ink);font-weight:540}
+.balanceTotal b{font-size:17px;letter-spacing:-.2px}
+.balanceParts{font-size:11.5px;gap:4px 14px}
+.balanceParts b{font-weight:540;color:var(--ink)}
+.balanceTime,.balanceDetail{font-size:11.5px;line-height:1.55}
+#prefBalance{padding:10px 12px;border:1px solid var(--line);background:var(--bg);border-radius:10px}
+#prefBalance .balanceParts{justify-content:flex-start}

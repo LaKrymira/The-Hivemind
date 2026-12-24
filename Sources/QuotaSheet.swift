@@ -97,6 +97,7 @@ private final class QuotaLine: NSView {
     let value = label(12, .semibold, .labelColor, digits: true)
     let icon = NSImageView()
     var percent: Double?
+    private var amount = false
     var reset = ""
     var separator = false
     override var isFlipped: Bool { true }
@@ -108,12 +109,27 @@ private final class QuotaLine: NSView {
         switch s.id {
         case "codex": mark = "terminal"; icon.contentTintColor = .labelColor
         case "cage": mark = "hexagon"; icon.contentTintColor = .systemOrange
+        case "dsh": mark = "creditcard"; icon.contentTintColor = .systemBlue
         default: mark = "square.2.layers.3d"; icon.contentTintColor = .systemIndigo
         }
         icon.image = symbol(mark, 13)
         title.stringValue = s.title
         title.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        if noRoot { time.stringValue = "未选项目" }
+        if let balance = s.balance {
+            switch balance.status {
+            case .missing: time.stringValue = "未设置密钥"
+            case .idle: time.stringValue = "尚未查询"
+            case .loading: time.stringValue = "查询中"
+            case .error: time.stringValue = "查询失败"; time.textColor = .lowQuota
+            case .ready:
+                if s.stale { time.stringValue = "记录已过期" }
+                else if s.lowBalance { time.stringValue = "余额不足"; time.textColor = .criticalQuota }
+                else if balance.items.isEmpty { time.stringValue = "未上报" }
+                else { time.stringValue = stamp.isEmpty ? "已更新" : stamp + " 更新" }
+            }
+            title.toolTip = s.detail
+        }
+        else if noRoot { time.stringValue = "未选项目" }
         else if s.loading { time.stringValue = "检查中" }
         else if !s.online { time.stringValue = s.limits.isEmpty ? "离线" : "离线快照 · " + stamp }
         else if s.stale { time.stringValue = "记录已过期" }
@@ -122,6 +138,24 @@ private final class QuotaLine: NSView {
         time.alignment = .right
         time.toolTip = s.detail
         for v in [icon, title, time] as [NSView] { addSubview(v) }
+    }
+
+    init(amount row: QuotaReport.Amount, source s: QuotaReport.Source, stamp: String) {
+        super.init(frame:.zero)
+        amount = true
+        let heading = s.previousBalance ? "上次余额" : s.lowBalance ? "账户余额" : "可用余额"
+        title.stringValue = heading + " · " + row.currency
+        title.textColor = .caption
+        value.stringValue = row.total
+        value.alignment = .right
+        value.textColor = s.previousBalance ? .caption : s.lowBalance ? .criticalQuota : .labelColor
+        var lines = [title.stringValue + " " + row.total,
+                     "充值余额 " + row.currency + " " + row.toppedUp,
+                     "赠金余额 " + row.currency + " " + row.granted]
+        if !stamp.isEmpty { lines.append("更新时间 " + stamp) }
+        if !s.detail.isEmpty { lines.append(s.detail) }
+        let hint = lines.joined(separator:"\n")
+        for v in [title, value] { v.toolTip = hint; addSubview(v) }
     }
 
     init(limit row: QuotaReport.Limit, stamp: String) {
@@ -146,7 +180,16 @@ private final class QuotaLine: NSView {
         let w = bounds.width
         let mini = w < QuotaSheet.narrow
         let pad: CGFloat = mini ? 12 : 16
-        if percent == nil {
+        if amount {
+            let room = max(0, w - 2*pad)
+            let required = ceil(value.attributedStringValue.size().width) + 6
+            let wrap = required + ceil(title.attributedStringValue.size().width) + 12 > room
+            // Let a long amount use the side padding on its own line.
+            let width = wrap ? min(w, max(room, required)) : required
+            title.frame = NSRect(x:pad, y:0, width:wrap ? room : max(0, room-required-6), height:17)
+            value.frame = NSRect(x:wrap ? floor((w-width)/2) : w-pad-required, y:wrap ? 15 : 0,
+                                 width:width, height:18)
+        } else if percent == nil {
             icon.frame = NSRect(x:pad, y:10, width:16, height:16)
             let right = min(106, ceil(time.attributedStringValue.size().width)+9)
             title.frame = NSRect(x:pad+20, y:9, width:max(0,w-pad*2-24-right), height:18)
@@ -203,6 +246,10 @@ private final class QuotaList: NSView {
         for (n, s) in sources.enumerated() {
             let stamp = s.sampled.map { String(date.string(from: $0).suffix(5)) } ?? ""
             addSubview(QuotaLine(source: s, stamp: stamp, divider: n > 0, noRoot: !inProject))
+            if let balance = s.balance {
+                let updated = s.sampled?.formatted(date:.numeric, time:.standard) ?? ""
+                for row in balance.items { addSubview(QuotaLine(amount:row, source:s, stamp:updated)) }
+            }
             for limit in s.limits {
                 let reset = limit.reset.map { date.string(from:$0) } ?? ""
                 addSubview(QuotaLine(limit:limit, stamp:reset))
@@ -293,7 +340,12 @@ final class QuotaSheet: NSVisualEffectView {
     func update(_ r: QuotaReport, resetScroll: Bool) {
         list.update(r)
         refresh.isEnabled = r.canRefresh
-        refresh.toolTip = r.project.isEmpty ? "请先打开工作间" : r.canRefresh ? "刷新额度与连接" : "正在检查额度与连接"
+        if r.project.isEmpty {
+            refresh.toolTip = r.canRefresh ? "刷新 DeepSeek 账户余额" :
+                r.sources.contains(where:{ $0.balance != nil }) ? "正在查询余额" : "请先打开工作间"
+        } else {
+            refresh.toolTip = r.canRefresh ? "刷新额度与连接" : "正在检查额度与连接"
+        }
         project.stringValue = r.project.isEmpty ? "未选工作间" : (r.project as NSString).lastPathComponent
         project.toolTip = r.project
         total.stringValue = r.reporting == 0 ? "未上报" : numberText(r.tokens)

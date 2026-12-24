@@ -1,9 +1,74 @@
+// Keep the synthetic account entirely in this detached, in-memory view.
+@MainActor
+private func checkNativeBalance() throws {
+    func require(_ value: Bool, _ label: String) throws {
+        if !value { throw NSError(domain:"Balance", code:1, userInfo:[NSLocalizedDescriptionKey:label]) }
+    }
+    let now = Date()
+    let until = now.addingTimeInterval(120)
+    let view = QuotaSheet(frame:NSRect(x:0, y:0, width:224, height:308))
+    func fields(_ v:NSView) -> [NSTextField] {
+        if let label = v as? NSTextField { return [label] }
+        return v.subviews.flatMap(fields)
+    }
+    func show(_ report:QuotaReport) -> [String] {
+        view.update(report, resetScroll:true)
+        view.layoutSubtreeIfNeeded()
+        return fields(view).map(\.stringValue)
+    }
+    func sample(_ status:String, available:Bool? = true, usd:String = "-0.000000000001") -> QuotaReport {
+        let balance:[String:Any] = [
+            "status":status, "detail":"离线测试", "available":available.map { $0 as Any } ?? NSNull(),
+            "sampledAt":now.timeIntervalSince1970*1000, "expiresAt":until.timeIntervalSince1970*1000,
+            "items":[["currency":"CNY","total":"50.30","granted":"5.00","toppedUp":"45.30"],
+                     ["currency":"USD","total":usd,"granted":"0","toppedUp":usd]]
+        ]
+        return QuotaReport(["root":"", "preferences":["sources":["dsh"]], "providers":[
+            "dsh":["available":false, "balance":balance, "limits":[["percent":73]]]
+        ]])
+    }
+    let ready = sample("ready")
+    let labels = show(ready.valid(at:now))
+    try require(["可用余额 · CNY","50.30","可用余额 · USD","-0.000000000001"].allSatisfy(labels.contains)
+                && !labels.contains(where: { $0.contains("%") }) && view.refresh.isEnabled,
+                "per-currency totals, exact precision and no-project refresh")
+    let hint = fields(view).first { $0.stringValue == "50.30" }?.toolTip ?? ""
+    try require(hint.contains("充值余额 CNY 45.30") && hint.contains("赠金余额 CNY 5.00") && hint.contains("更新时间")
+                && fields(view).contains(where: { $0.toolTip?.contains("赠金余额 USD 0.00") == true }),
+                "balance breakdown and update time")
+    let longest = "-999999999999.123456789012"
+    let low = show(sample("ready", available:false, usd:longest))
+    let amount = fields(view).first { $0.stringValue == longest }
+    try require(low.contains("余额不足") && low.contains("账户余额 · USD"), "insufficient balance")
+    let required = (amount?.attributedStringValue.size().width ?? .infinity) + 4
+    let room = amount?.bounds.width ?? 0
+    try require(required <= room, "full precision at minimum width (needed \(required) pt, have \(room) pt)")
+    let failed = show(sample("error", available:nil))
+    try require(failed.contains("查询失败") && failed.contains("上次余额 · CNY") && failed.contains("50.30"),
+                "failed refresh must identify the previous reading")
+    let loading = show(sample("loading"))
+    try require(loading.contains("查询中") && loading.contains("上次余额 · USD") && !view.refresh.isEnabled,
+                "loading state must suppress duplicate requests")
+    let missing = show(sample("missing", available:nil))
+    let idle = show(sample("idle", available:nil))
+    try require(missing.contains("未设置密钥") && idle.contains("尚未查询") &&
+                !missing.contains("50.30") && !idle.contains("50.30"), "clear old amounts after key changes")
+    let expired = ready.valid(at:until.addingTimeInterval(1))
+    let old = show(expired)
+    try require(ready.nextExpiry != nil && expired.nextExpiry == nil && old.contains("记录已过期") &&
+                old.contains("上次余额 · CNY") && old.contains("50.30"), "local expiry of cached balances")
+    try require(!QuotaReport(["root":"", "preferences":["sources":["local"]]]).canRefresh,
+                "no-project refresh requires DeepSeek")
+    print("PASS  Native DeepSeek balance, precision, status and local expiry")
+}
+
 // Use our own test window hierarchy, without accessibility or screen recording.
 private extension AppDelegate {
     func checkDetachedQuota(_ source: String, js: (String, String) async throws -> Void) async throws {
         func require(_ value: Bool, _ label: String) throws {
             if !value { throw NSError(domain:"Quota", code:1, userInfo:[NSLocalizedDescriptionKey:label]) }
         }
+        try checkNativeBalance()
         try await js("Quota event receiver", source)
         bridge.post(["action":"ready"])
         try await js("Three mock sources, opened via WebKit", "await quotaTest.ready(); await quotaTest.toggle(true);")

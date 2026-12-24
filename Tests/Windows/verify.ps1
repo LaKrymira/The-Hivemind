@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $output = Join-Path $root 'build\windows'
-$archive = Join-Path $output 'The-Hivemind-1.5.0-win-x64.zip'
+$archive = Join-Path $output 'The-Hivemind-1.5.1-win-x64.zip'
 $extract = Join-Path $output ("check-" + [guid]::NewGuid().ToString('N').Substring(0,8))
 $bundle = Join-Path $extract 'The Hivemind'
 $expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Substring(0, 64)

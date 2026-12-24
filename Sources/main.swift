@@ -417,7 +417,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         let hasKey = (preferenceState["credentials"] as? [String:Bool])?[provider] == true
         let alert = NSAlert()
         alert.messageText = provider == "dsh" ? "DeepSeek API 密钥" : "本地服务密钥"
-        alert.informativeText = "仅用于下方来源，退出应用后清除。请确认你信任此地址或程序。\n\n" + endpoint
+        let explanation = provider == "dsh"
+            ? "密钥仅在本次启动期间有效。请确认你信任下方程序。工作台还会使用此密钥直接向 api.deepseek.com 查询账户余额。"
+            : "仅用于下方来源，退出应用后清除。请确认你信任此地址或程序。"
+        alert.informativeText = explanation + "\n\n" + endpoint
         let field = NSSecureTextField(frame: NSRect(x:0, y:0, width:330, height:26))
         field.placeholderString = "输入密钥"
         alert.accessoryView = field
@@ -439,6 +442,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
 
     @objc private func refresh() {
         if started && !root.isEmpty {bridge.post(["action":"discover","root":root])}
+        else if started && (preferenceState["sources"] as? [String])?.contains("dsh") == true {
+            bridge.post(["action":"discover", "root":"", "provider":"dsh"])
+        }
         bridge.post(["action":"ready"])
     }
     private func appearance() {

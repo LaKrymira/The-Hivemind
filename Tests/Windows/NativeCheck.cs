@@ -1,6 +1,7 @@
 // Included only in the separate HiveIntegration build. No test endpoint in the app.
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
 
 namespace Hivemind;
@@ -41,6 +42,57 @@ internal static class NativeCheck
 
 internal sealed partial class MainWindow
 {
+    private static async Task CheckBalanceAsync()
+    {
+        // No bridge, screenshots or persistence for the account fixture.
+        NativeCheck.Log("Checking native DeepSeek balance");
+        using var panel = new QuotaWindow();
+        var list = panel.Controls.OfType<ListView>().Single();
+        var refresh = panel.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().Single(b => b.Text == "刷新");
+        int requests = 0;
+        panel.RefreshRequested += () => requests++;
+        void Update(string status, bool? available = true, long expiresAt = 0, string usd = "-0.000000000001")
+        {
+            var balance = new
+            {
+                status, available, detail = "离线测试", sampledAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1000,
+                expiresAt,
+                items = new[]
+                {
+                    new { currency = "CNY", total = "50.30", toppedUp = "45.30", granted = "5.00" },
+                    new { currency = "USD", total = usd, toppedUp = usd, granted = "0" }
+                }
+            };
+            panel.UpdateReport(JsonSerializer.SerializeToNode(new
+            {
+                root = "", preferences = new { sources = new[] { "dsh" } },
+                providers = new { dsh = new { available = false, limits = new[] { new { percent = 73 } }, balance } }
+            })!.AsObject());
+        }
+        string Value(int n) => list.Items[n].SubItems[1].Text;
+        Update("ready");
+        if (!refresh.Enabled || list.Items.Count != 3 || list.Items[1].Text != "可用余额 · CNY" ||
+            Value(1) != "50.30" || list.Items[2].Text != "可用余额 · USD" || Value(2) != "-0.000000000001" ||
+            !list.Items[1].ToolTipText.Contains("充值余额 CNY 45.30") || !list.Items[1].ToolTipText.Contains("赠金余额 CNY 5.00") ||
+            !list.Items[1].ToolTipText.Contains("更新时间") || !list.Items[2].ToolTipText.Contains("赠金余额 USD 0.00"))
+            throw new InvalidDataException();
+        Update("ready", false, usd: "-999999999999.123456789012");
+        if (Value(0) != "余额不足" || Value(2) != "-999999999999.123456789012") throw new InvalidDataException();
+        Update("error", null);
+        if (Value(0) != "查询失败" || list.Items[1].Text != "上次余额 · CNY" || Value(1) != "50.30") throw new InvalidDataException();
+        Update("loading");
+        if (refresh.Enabled || Value(0) != "查询中" || list.Items[2].Text != "上次余额 · USD") throw new InvalidDataException();
+        Update("missing", null);
+        if (Value(0) != "未设置密钥" || list.Items.Count != 1) throw new InvalidDataException();
+        Update("idle", null);
+        if (Value(0) != "尚未查询" || list.Items.Count != 1) throw new InvalidDataException();
+        Update("ready", expiresAt: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 150);
+        await Task.Delay(500);
+        if (Value(0) != "记录已过期" || list.Items[1].Text != "上次余额 · CNY" || requests != 0)
+            throw new InvalidDataException();
+        NativeCheck.Log("PASS native DeepSeek balance, precision, status and local expiry");
+    }
+
     // Synchronize assertions with rendered UI state only. The host receives
     // filesystem events directly from Windows and does no background polling.
     private async Task UntilAsync(string description, string expression)
@@ -88,6 +140,29 @@ internal sealed partial class MainWindow
         await Run("post('metricsBar',{mode:'compact',content:'usage'});post('toggleQuota')");
         await UntilAsync("floating usage window", "S.metricsMode==='compact' && S.quotaVisible");
         if (!quota.Visible) throw new InvalidOperationException();
+        await CheckBalanceAsync();
+        var projected = await Run("""
+            (() => {
+              const before = structuredClone(S), draft = structuredClone(S), old = ui.right;
+              try {
+                draft.preferences.sources.push('dsh');
+                draft.preferences.dsh.enabled = draft.preferences.credentials.dsh = true;
+                draft.metricsMode='open'; draft.metricsContent='all';
+                draft.providers.dsh={available:true, actions:[], models:[], sessions:[], balance:{
+                  status:'ready', available:true, sampledAt:Date.now(), expiresAt:Date.now()+900000,
+                  items:[{currency:'CNY', total:'50.30', granted:'5.00', toppedUp:'45.30'}]}};
+                receive(draft);
+                const tile=document.querySelector('#instruments .balanceInstrument');
+                if (!tile || !tile.textContent.includes('50.30')) return false;
+                tile.click();
+                const body=document.querySelector('#meters [data-engine="dsh"]');
+                return !!body && ['CNY','50.30','5.00','45.30','更新时间'].every(t=>body.textContent.includes(t))
+                  && !body.textContent.includes('%');
+              } finally { ui.right=old; receive(before); }
+            })()
+            """);
+        if (projected != "true") throw new InvalidDataException();
+        NativeCheck.Log("PASS synthetic WebView2 balance and details");
         await Run("post('toggleQuota'); post('hotkey',{key:'n'})");
         await UntilAsync("add member accelerator", "ui.dialog==='edit' && $('session').disabled && !S.quotaVisible");
         await Run("dismiss();post('metricsBar',{mode:'open',content:'all'})");

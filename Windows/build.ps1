@@ -11,7 +11,7 @@ $project = Join-Path $PSScriptRoot 'TheHivemind.csproj'
 $out = Join-Path $root 'build\windows'
 $portable = Join-Path $out 'portable\The Hivemind'
 $embedded = Join-Path $out 'python-3.14.11-embed-amd64.zip'
-$archive = Join-Path $out 'The-Hivemind-1.5.0-win-x64.zip'
+$archive = Join-Path $out 'The-Hivemind-1.5.1-win-x64.zip'
 $pythonHash = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
 $pythonUrl = 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip'
 
@@ -42,7 +42,7 @@ function Publish-Hive([string]$Destination, [string]$Configuration, [string]$Tes
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $Destination
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ThirdPartyNotices.md') -Destination $Destination
     foreach ($f in @('The Hivemind.exe', 'The Hivemind.dll', 'WebView2Loader.dll',
-            'Web\index.html', 'Engine\main.py', 'Engine\Handbook\Models.md',
+            'Web\index.html', 'Engine\main.py', 'Engine\balance.py', 'Engine\Handbook\Models.md',
             'Python\python.exe', 'Python\LICENSE.txt', 'Licenses\WebView2-LICENSE.txt',
             'Licenses\WebView2-NOTICE.txt', 'coreclr.dll', 'System.Windows.Forms.dll')) {
         if (!(Test-Path -LiteralPath (Join-Path $Destination $f) -PathType Leaf)) { throw "Missing $f" }

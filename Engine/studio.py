@@ -16,10 +16,11 @@ from handbook import Books
 from preferences import Preferences, EXTRA, settings_for
 from roster import starter
 from sources import DESKTOP, WINDOWS
+from balance import AccountBalance
 
 
 class Studio(Preferences, Workflow, Canvas):
-    def __init__(self, send, store=None, modules=None, *, interactive=False):
+    def __init__(self, send, store=None, modules=None, *, interactive=False, balance_reader=None):
         self.interactive = interactive
         self.send = send
         self.store = store or Store()
@@ -35,6 +36,7 @@ class Studio(Preferences, Workflow, Canvas):
         self.reset_canvas()
         self.runtime = {}
         self.providers = {}
+        self.balance = AccountBalance(lambda: self.changed(False), balance_reader)
         self.sync_extras()
         self.gravity_watch = None
         self.gravity_pending = False
@@ -159,7 +161,12 @@ class Studio(Preferences, Workflow, Canvas):
                 row["listening"] = b["id"] in self.relay.receiving
                 row["unread"] = sum(not m["read"] for m in self.state["peers"].get(b["id"], {}).get("queue", []))
             bees.append(row)
-        return dict(type="state", root=self.root, bees=bees, providers=self.providers, room=room,
+        # Account money is native UI state only. It never enters the persisted
+        # project, provider settings, member prompts or peer messages.
+        providers = self.providers.copy()
+        if "dsh" in providers and self.source_enabled("dsh"):
+            providers["dsh"] = providers["dsh"] | dict(balance=self.balance.public)
+        return dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
                     preferences=self.public_preferences(),
                     approvals=[p[0] for p in self.pending.values()], busy=bool(self.jobs) or self.stopping,
                     configuring=self.configuring, paused=not self.gate.is_set(), swarming=bool(self.pipeline),
@@ -908,6 +915,7 @@ class Studio(Preferences, Workflow, Canvas):
             return
         if not provider:
             self.desktop_status()
+            self.balance.request()
         now = stamp()
         for name in ((provider,) if provider else DESKTOP):
             if name not in DESKTOP or not self.source_enabled(name):
@@ -941,6 +949,8 @@ class Studio(Preferences, Workflow, Canvas):
                 or connection_gen is not None and connection_gen != self.generation):
             return
         gen, root = self.generation, self.root
+        if provider in (None, "dsh"):
+            self.balance.request()
         if provider in EXTRA:
             self.sync_extras()
             self.changed(False)
@@ -1142,6 +1152,7 @@ class Studio(Preferences, Workflow, Canvas):
 
     async def close(self):
         self.closed = True
+        await self.balance.close()
         if self.desktop_watch:
             await self.desktop_watch.aclose()
             self.desktop_watch = None
@@ -1181,6 +1192,15 @@ class Studio(Preferences, Workflow, Canvas):
         if action == "open":
             await self.open(params["path"],params.get("copyFrom"))
             return
+        if (action == "discover" and params.get("provider") in (None, "dsh")
+                and params.get("root", "") == self.root and not self.closed and not self.switching):
+            # Account refresh is independent of opening a workspace or probing
+            # other desktop providers. A manual general refresh includes it.
+            self.balance.request(manual=True)
+            if not self.root or params.get("provider") == "dsh":
+                self.sync_extras()
+                self.changed(False)
+                return
         check(not self.switching, "正在切换项目。")
         check(self.root and params.get("root") == self.root, "请选择当前项目文件夹。")
         if action == "files":

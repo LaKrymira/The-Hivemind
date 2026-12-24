@@ -115,11 +115,30 @@ function usageRow(b){
   ${u.at?`<small class="subtle">${u.scope==='turn'?'已采集的轮次':'会话累计'} · ${at(u.at,true)}</small>`:''}
  </div>`;
 }
+function balancePanel(preferences=false){
+ const b=dshBalance();
+ const refresh=btn('refreshBalance',ico('retry',13)+(b.status==='loading'?'查询中':'刷新余额'),'dsh','mini','仅查询 dsh 余额',!b.canRefresh);
+ const action=!preferences&&b.status==='missing'?btn('preferences',ico('lock',13)+'设置密钥','dsh','mini'):refresh;
+ const summary=b.items.map(r=>`<div class="balanceItem">
+   <div class="balanceTotal"><span>${r.currency} · ${b.previous?'上次余额':'总余额'}</span><b>${r.total}</b></div>
+   <div class="balanceParts"><span>赠金 <b>${r.granted}</b></span><span>充值 <b>${r.toppedUp}</b></span></div>
+  </div>`).join('');
+ const state=b.previous&&b.insufficient?b.label+' · 上次余额不足':b.label;
+ return `<div class="balancePanel ${b.tone}">
+  <div class="balanceHead"><strong>${badge({provider:'dsh'},17)}${preferences?'dsh 账户余额':'DeepSeek Harness'}</strong>${action}</div>
+  <div class="balanceBody" role="status" aria-live="polite">
+   ${b.label==='余额'?'':`<div class="balanceFlag">${h(state)}</div>`}
+   ${summary}
+   ${b.time?`<div class="balanceTime">${b.previous?'上次更新':'更新时间'} ${h(b.time)}</div>`:''}
+   ${b.detail?`<div class="balanceDetail">${h(b.detail)}</div>`:''}
+  </div></div>`;
+}
 function quota(p){
+ if(p==='dsh')return `<section class="quota" data-engine="dsh">${balancePanel()}</section>`;
  const info=S.providers[p]||{}, limits=validLimits(info), loading=info.loading||info.refreshing||info.quotaLoading;
  const expired=info.limits?.length&&!limits.length;
  const source=info.quotaAt?'Antigravity CLI':info.fromCall?'会话上报':p==='cage'?'Cage 默认账号':'连接检查';
- const message=textSource(p)?(p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':'Harness 返回 Token 统计，当前未接入账户余额。'):loading&&!limits.length?'正在后台查询，可继续工作。':
+ const message=p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':loading&&!limits.length?'正在后台查询，可继续工作。':
   info.quotaDetail||(expired?'数据已过期，请刷新查看最新额度。':!limits.length?
   p==='gravity'?(onWindows()?'独立 CLI 暂未上报额度。':'Antigravity 暂无可用额度数据。可在 Models & Usage 中核对。'):p==='cage'?'在 Debian 里查询 Claude Cage 默认账号，或等待任务上报。':'暂未上报，已有 Token 统计见「用量」。':'');
  return `<div class="quota" data-engine="${p}"><div class="line"><strong>${badge({provider:p},19)} ${h(aliases[p])}</strong>
@@ -138,7 +157,7 @@ function validLimits(info){
 function quotaPanel(){
  dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立额度悬浮窗 · '+quotaShortcut())+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
  ${providerKeys().map(quota).join('')}
- <p class="fine">仅显示来源实际提供的额度，15 分钟后隐藏旧数据。</p>`);
+ <p class="fine">${providerKeys().includes('dsh')?'订阅额度过期后隐藏。dsh 过期金额标为上次余额。':'仅显示来源实际提供的额度，15 分钟后隐藏旧数据。'}</p>`);
 }
 function usagePanel(){
  const u=totals(), sel=ui.allUsage?null:find(ui.selected);

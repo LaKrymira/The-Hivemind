@@ -89,7 +89,12 @@ internal sealed partial class MainWindow : Form
         quota.VisibleChanged += (_, _) => Appearance();
         quota.ShowDetails += () => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                                       Activate(); Post(new { type = "showQuota" }); };
-        quota.RefreshRequested += () => { if (root.Length > 0) engine.Send(new { action = "discover", root }); };
+        quota.RefreshRequested += () =>
+        {
+            if (root.Length > 0) engine.Send(new { action = "discover", root });
+            else if (preferences["sources"] is JsonArray sources && sources.Any(s => s?.ToString() == "dsh"))
+                engine.Send(new { action = "discover", root = "", provider = "dsh" });
+        };
         FormClosing += CloseAsync;
         SystemEvents.PowerModeChanged += PowerChanged;
     }

@@ -315,6 +315,11 @@
      </div>
      ${renderSwitch('prefDshEnabled', dsh.enabled, '启用 DeepSeek Harness')}
     </div>
+    <div id="prefBalance">${balancePanel(true)}</div>
+    <div class="prefRowDesc">向官方 <code>api.deepseek.com</code> 查询余额，不消耗推理额度。余额和 API Key 仅在本次启动期间使用。</div>
+    ${credentialRow('dsh')}
+   </div>
+   <div class="prefCard">
     <div class="prefField">
      <label class="prefFieldLabel" for="prefDshPath"><span>绝对路径（选填）</span></label>
      <input id="prefDshPath" class="prefInputMono" type="text" maxlength="320" value="${escapeAttr(dsh.path)}" placeholder="${onWindows()?'留空自动查找，或输入官方包中 lib\\bin.js 的路径':'留空自动查找官方 dsh 命令'}" spellcheck="false" autocomplete="off">
@@ -331,11 +336,10 @@
      <span class="prefFieldHint">只检查 dsh 或检索模型，不发任务</span>
     </div>
     <div id="prefDshStatusBox">${statusHtml}</div>
-    ${credentialRow('dsh')}
    </div>
    <div class="prefNote">
     ${iconSvg('lock', 15)}
-    <span>API Key 在 macOS 安全输入框中录入。派工文字将发送给 DeepSeek，不自动读写项目文件。</span>
+    <span>API Key 在系统安全输入框中录入。派工文字将发送给 DeepSeek，不自动读写项目文件。</span>
    </div>
   </div>`;
  }

@@ -8,7 +8,7 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ## Windows x64
 
-[下载 Windows x64 测试包](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335/artifacts/17753441143) · [查看测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335) · [安装和构建说明](Windows/README.md)
+[下载 1.5.0 Windows x64 基线包](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335/artifacts/17753441143) · [查看测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335) · [安装和构建说明](Windows/README.md)
 
 该测试包来自 `windows/port`，下载可能需要登录 GitHub。产物保留至 2027-01-23 08:56 UTC。外层解压后请核对内层 `The-Hivemind-1.5.0-win-x64.zip` 的 SHA-256，再完整解压并打开 `The Hivemind.exe`。测试包未签名，需要系统已安装 WebView2。也可从本分支运行 `./Windows/build.ps1` 自行构建。
 
@@ -52,7 +52,7 @@ open "build/The Hivemind.app"
 | 本地模型 | 先启动兼容 OpenAI Chat Completions 的本机服务。可选 Ollama、LM Studio、llama.cpp 预设或自填包含 API 前缀的地址，例如 `http://127.0.0.1:11434/v1`。仅接受 `127.0.0.1`、`localhost` 和 `[::1]` | **测试连接** 会请求模型列表。选择或手填模型 ID，可填写真实上下文上限。应用不下载权重或管理模型服务 |
 | DeepSeek Harness | 本机已单独安装官方 `@deepseek-ai/dsh@0.3.0-rc.4`。路径可留空，或指定受信任的官方 `dsh` 或 `lib/bin.js`。选用模型并输入自己的 DeepSeek 密钥 | **测试连接** 只核对程序和 Node.js，不消耗 API 额度。实际调用时通过 dsh 发送任务文字，可能产生费用 |
 
-密钥在 macOS 原生输入框录入，仅供本次启动和当前目标使用。更换目标、取消接入或退出将清除相应凭据。已由启动环境提供的 `DEEPSEEK_API_KEY` 只供默认安装位置的 dsh 使用。密钥不写入工作间、岗位文件或界面快照。
+密钥在原生输入框录入，仅在本次启动中使用。dsh 密钥用于已确认的官方程序和 `api.deepseek.com` 的账户余额查询。更换目标、取消接入或退出将清除相应凭据。已由启动环境提供的 `DEEPSEEK_API_KEY` 只供默认安装位置的 dsh 使用。密钥不写入工作间、岗位文件或界面快照。
 
 安装包不含 dsh 或 Node.js。本机独立运行时位于 `~/.local/share/swarm-studio/runtimes/dsh-0.3.0-rc.4/`。其他电脑可按 [官方 CLI 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/README.md) 安装，当前验证过的包要求 Node.js `^24.22.3 || >=26.13.1`。工作台按 [headless 接口](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 启动独立只读进程，关闭工具，结束即退出。
 
@@ -193,6 +193,7 @@ Supervisor 的菜单与蜂群设置里还有 [模型分工指南](Docs/Handbook.
 - Claude Cage 采用主代理最近请求的总输入和该模型窗口。会话累计在可用时还包含子代理。插件配对的桌面对话不公开私有用量。
 - Antigravity 采用最近一次完整调用的输入加输出。只有能核对到对应模型的实际窗口才显示百分比。
 - 本地模型和 dsh 按实际返回的用量记录。缺少上限或账号额度时不推算剩余百分比。
+- **dsh 账户余额** 在 **个性化设置 → DeepSeek Harness** 启用并保存来源，录入本次密钥。顶部显示可用余额和币种，点金额查看充值余额、赠金及更新时间。悬浮窗也显示金额和明细。可直接点 **刷新余额**，无需打开工作间。查询使用 [DeepSeek 官方余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/)，不会把项目、提示或对话发给余额接口。CNY、USD 分列，不按汇率相加。查询失败或 15 分钟未更新时，旧金额标为上次读数。移除或更换密钥、取消接入、退出应用均会清除当前读数。
 - **额度**和独立悬浮窗显示各个窗口的**剩余百分比**及上游提供的重置时间。用量页中的上下文则显示已占比例。点 **刷新** 查询当前数据。启用了 Claude Cage 成员且数据过期时，工作台可在真实连接或前台事件后查询默认账号额度。手动点 **查询默认账号额度** 仍需确认。实际任务账号可能与默认账号不同。无数据会显示“未上报”。
 - 这台 Mac 的 Antigravity 会话只记录了 Token，没有 `quotaInfo`。工作台通过 Google 签名的 [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/#checking-usage-from-your-shell) 运行 `agy usage --json`，读取当前 CLI 登录账号的额度。本机可用的 Gemini 和 Claude / GPT 分组分别有每周及 5 小时窗口。此处 Claude / GPT 是 Antigravity 内的模型组，不涉及本机 Claude 客户端。账号、方案或团队不同，可上报的数据也会不同。
 - 打开工作间、回到前台、Mac 唤醒、已绑定会话结束或额度过期后的首次操作会按需检查状态。Antigravity 相同的在途查询会合并，30 秒超时。Cage 自动额度查询至少间隔 90 秒，进行中的工作保持原会话。后台检查不在 Debian 里重新探测模型列表。查询失败时保留未过期的快照和采样时间，超过 15 分钟或到达对应重置时间后隐藏该项。重新打开有过期数据的悬浮窗会尝试刷新一次。没有定时联网或目录轮询。
@@ -374,3 +375,9 @@ Swarm Studio 更名为 The Hivemind，保留原应用标识、工作间、成员
 **验证**　[`6f275d7` 的一次性 Windows 原生测试](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335)在 GitHub 托管的 Windows Server 2025 x64 上通过。Python 用例 76 项通过、5 项仅适用于 macOS 或 POSIX。独立 WinForms 测试窗口验证首次接入、四成员画布、额度浮窗、中文路径、文件新增与改名删除、预览和设置保存。另将用户版解压到新目录，确认 WebView2 和内置 Python 实际启动，关闭窗口后引擎退出。测试固定回复来自离线样例和回环服务，未连接真实模型账号。未在 Windows 10/11 实体电脑上试用。编译器的 `MSB3277` 警告来自 WebView2 一并引用的 WPF 程序集与 `WindowsBase` 的版本差异，WinForms 运行测试通过。
 
 同一代码在 macOS 运行 `./verify.sh`，Python 431 项通过、4 项 Windows 专属检查跳过，46 次界面渲染、24 项原生联调和应用签名校验通过。一次性云端测试结束后移除触发文件，保留本地构建和验证脚本。
+
+### 同日补充 · The Hivemind 1.5.1
+
+**更新内容**　macOS 与 Windows 增加 DeepSeek Harness 的可用余额、充值余额和赠金。额度条、详情页、dsh 设置与悬浮窗共用同一份带时间的余额读数，区分查询中、缺少密钥、余额不足、查询失败及上次读数。保留独立 Token 统计，金额不转换为订阅百分比。
+
+**实现方法与工具**　`Engine/balance.py` 通过 Python 标准库直接向官方 `GET /user/balance` 发送 HTTPS 查询，不跟随跳转。使用十进制原文显示金额。用户录入密钥、手动刷新和 dsh 任务结束会触发查询，同时完成的任务合并刷新。打开工作间、回到前台时按需检查。切换账户后丢弃旧请求的结果。仅在 UI 快照中加入经过字段筛选的金额，不进入工作间记录、岗位说明和模型输入。用模拟 HTTPS 响应、WKWebView、AppKit 和 WinForms 覆盖金额精度、币种、异常、撤销、并发与显示。

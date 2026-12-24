@@ -378,6 +378,7 @@ const taskActions={
  cancelBook:cancelBook,revealBook:()=>post('revealBook',{id:currentBook.id}),
  sidebar:()=>{ui.hidePanel=!ui.hidePanel;header();if(!ui.hidePanel)rightPanel()},
  toggleQuota:()=>post('toggleQuota'),
+ refreshBalance:()=>{if(dshBalance().canRefresh)post('discover',{provider:'dsh'})},
  metricsMenu:metricsMenu,metricsMode:(_,mode)=>setMetrics(mode),
  metricsContent:(_,content)=>setMetrics(S.metricsMode==='hidden'?'open':S.metricsMode,content),
  metricsDetail:(_,key)=>metricsDetail(key),
