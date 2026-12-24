@@ -6,11 +6,14 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $output = Join-Path $root 'build\windows'
-$archive = Join-Path $output 'The-Hivemind-1.5.1-win-x64.zip'
+$archive = Join-Path $output 'The-Hivemind-1.5.2-win-x64.zip'
 $extract = Join-Path $output ("check-" + [guid]::NewGuid().ToString('N').Substring(0,8))
 $bundle = Join-Path $extract 'The Hivemind'
-$expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Substring(0, 64)
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Archive hash mismatch.' }
+$hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+$expected = "$hash  $(Split-Path -Leaf $archive)`n"
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$archive.sha256")) -cne $expected) {
+    throw 'Expected the archive SHA-256 and filename with a single LF.'
+}
 [IO.Compression.ZipFile]::ExtractToDirectory($archive, $extract)
 $testHost = Join-Path $output 'NativeCheck\The Hivemind.exe'
 $testReport = Join-Path $output 'NativeCheck.log'
@@ -21,6 +24,8 @@ foreach ($key in @('PYTHONPATH', 'HIVE_TEST_PYTHON', 'HIVE_TEST_ENTRY', 'HIVE_TE
     [Environment]::SetEnvironmentVariable($key, $null)
 }
 try {
+    $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $bundle 'The Hivemind.dll'))
+    if ($assembly.Version.ToString(3) -cne '1.5.2') { throw 'Release assembly version mismatch.' }
     $env:PYTHONPATH = Join-Path $root 'Engine'
     $env:HIVE_TEST_PYTHON = Join-Path $bundle 'Python\python.exe'
     $env:HIVE_TEST_ENTRY = Join-Path $bundle 'Engine\main.py'
@@ -55,7 +60,7 @@ try {
                 if ($release.WaitForExit(400)) { throw 'Release exited before first launch.' }
                 $release.Refresh()
                 $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($release.Id)")
-                $childNames = @($children | ForEach-Object Name)
+                $childNames = @($children | ForEach-Object { $_.Name })
             } until (($release.MainWindowHandle -and $childNames -contains 'python.exe' -and
                     $childNames -contains 'msedgewebview2.exe') -or [datetime]::UtcNow -gt $limit)
             $pythonProcess = $children | Where-Object Name -eq 'python.exe' | Select-Object -First 1
@@ -66,7 +71,10 @@ try {
                     $release.ExitCode -ne 0 -or (Get-Process -Id $pythonProcess.ProcessId -ErrorAction SilentlyContinue)) {
                 throw 'Release failed the graceful shutdown test.'
             }
-            Write-Host 'PASS extracted release started WebView2 and Python and closed cleanly.'
+            if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'The Hivemind\updates.json')) {
+                throw 'Unexpected update data before initial agent selection.'
+            }
+            Write-Host 'PASS extracted release started WebView2 and Python and closed cleanly without an update record.'
         } finally {
             if (!$release.HasExited) { $release.Kill($true) }
             $release.Dispose()

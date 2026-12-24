@@ -9,7 +9,7 @@
     <RootNamespace>Hivemind</RootNamespace>
     <AssemblyName>The Hivemind</AssemblyName>
     <Product>The Hivemind</Product>
-    <Version>1.5.1-win.1</Version>
+    <Version>1.5.2-win.1</Version>
     <ApplicationIcon>../build/windows/assets/Hivemind.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationDefaultFont>Segoe UI, 10pt</ApplicationDefaultFont>

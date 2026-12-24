@@ -19,7 +19,7 @@ for pair in '780 575' '1100 710' '1360 830'; do
   build/render build/fixture.json "build/motion-$width.png" "$width" "$height" Tests/Render/motion.js
   build/render build/fixture.json "build/metrics-$width.png" "$width" "$height" Tests/Render/instruments.js
   build/render build/fixture.json "build/recovery-$width.png" "$width" "$height" Tests/Render/recovery.js
-  for test in conversation single-room workspace handbook markdown live preferences sources control windows balance; do
+  for test in conversation single-room workspace handbook markdown live preferences sources control windows balance updates; do
     build/render build/fixture.json "build/$test-$width.png" "$width" "$height" "Tests/Render/$test.js"
   done
 done

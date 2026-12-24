@@ -12,6 +12,7 @@ internal sealed partial class MainWindow : Form
 {
     internal const string UiHost = "hivemind.invalid";
     internal const string UiUrl = "https://" + UiHost + "/index.html";
+    private const string ReleaseUrl = "https://github.com/LaKrymira/The-Hivemind/releases/latest";
     private readonly WebView2 web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(250, 248, 244) };
     private readonly string dataDir;
     private readonly string? initialFolder;
@@ -42,7 +43,15 @@ internal sealed partial class MainWindow : Form
     private const string Bootstrap = """
         (() => {
           if (window !== window.top || location.href !== 'https://hivemind.invalid/index.html') return;
-          const send = msg => window.chrome.webview.postMessage(msg);
+          const send = msg => {
+            // WebMessageReceived has no browser-verified user gesture. Route
+            // this one action through NewWindowRequested for IsUserInitiated.
+            if (msg.action === 'openRelease') {
+              if (navigator.userActivation.isActive) window.open('/open-release', '_blank');
+              return;
+            }
+            window.chrome.webview.postMessage(msg);
+          };
           Object.defineProperty(window, '__HIVEMIND_WINDOWS__', {value: true});
           Object.defineProperty(window, 'webkit', {value: {messageHandlers: {swarm: {postMessage: send}}}});
           window.chrome.webview.addEventListener('message', e => {
@@ -140,7 +149,12 @@ internal sealed partial class MainWindow : Form
             core.NavigationStarting += (_, e) => { if (e.Uri != UiUrl || e.IsRedirected) e.Cancel = true; };
             core.FrameNavigationStarting += (_, e) => e.Cancel = true;
             core.NavigationCompleted += (_, e) => { if (!e.IsSuccess && !closing && !pageReady) Fail("无法载入本地界面。"); };
-            core.NewWindowRequested += (_, e) => e.Handled = true;
+            core.NewWindowRequested += (_, e) =>
+            {
+                e.Handled = true;
+                if (e.IsUserInitiated && e.Uri == "https://" + UiHost + "/open-release")
+                    Ui(OpenRelease);
+            };
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             core.ProcessFailed += (_, e) =>
@@ -195,7 +209,12 @@ internal sealed partial class MainWindow : Form
     private void StartWork()
     {
         if (!pageReady || !started || closing || failed) return;
-        engine.Send(new { action = "ready" });
+        var appVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+#if HIVE_TESTS
+        engine.Send(new { action = "ready", appVersion, updatesOffline = true });
+#else
+        engine.Send(new { action = "ready", appVersion });
+#endif
         Motion();
         if (launched) return;
         launched = true;
@@ -217,7 +236,7 @@ internal sealed partial class MainWindow : Form
 
     private void ActivateEngine(bool wake)
     {
-        if (!closing && started && root.Length > 0)
+        if (!closing && !failed && started && launched)
             engine.Send(new { action = "activated", root, wake });
     }
 

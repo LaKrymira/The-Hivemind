@@ -153,9 +153,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
                                     arguments:["active":active,"lowPower":low],in:nil,in:.page)
     }
     private func syncStatus(wake:Bool = false) {
-        guard started, !root.isEmpty, !terminating, !engineExited else { return }
-        // Never replace a pending permission request or an active file stream.
-        if watchFailed && !startingWatch { watchFolder(root) }
+        guard started, pageReady, !terminating, !engineExited else { return }
+        // Release checks also work without a workspace. Never replace an active file stream.
+        if !root.isEmpty && watchFailed && !startingWatch { watchFolder(root) }
         bridge.post(["action":"activated", "root":root, "wake":wake])
     }
 
@@ -310,7 +310,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     }
     private func firstOpen() {
         guard started else { return }
-        bridge.post(["action":"ready"])
+        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+        bridge.post(["action":"ready", "appVersion":version])
         guard root.isEmpty else {return}
         let args = ProcessInfo.processInfo.arguments
         if pendingOpen == nil, let idx = args.firstIndex(of:"--workspace"), args.indices.contains(idx+1) {
@@ -372,6 +373,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
             guard !root.isEmpty, body["root"] as? String == root, !startingWatch else { return }
             watchFolder(root)
             bridge.post(["action":"ready"])
+        case "checkUpdate":
+            bridge.post(["action":"checkUpdate"])
+        case "setAutoUpdate":
+            if let enabled = body["enabled"] as? Bool {
+                bridge.post(["action":"setAutoUpdate", "enabled":enabled])
+            }
+        case "openRelease":
+            // Neither web content nor GitHub metadata can set the destination.
+            guard pageReady, NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil else { return }
+            guard let url = URL(string:"https://github.com/LaKrymira/The-Hivemind/releases/latest"),
+                  NSWorkspace.shared.open(url) else {
+                publish(["type":"notice", "error":true, "text":"无法打开 GitHub 发布页，请检查默认浏览器设置。"])
+                return
+            }
         case "pin": togglePin()
         case "toggleQuota": toggleQuota()
         case "metricsBar":
@@ -395,6 +410,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         case "setSources","promote","savePreferences","testPreferences","discover","configure","preview","edit","remove","observe","preset","trust","approve","send","pause","stop","clear","resumeMail","layout","handbook","saveBook","revealBook":
             bridge.post(body)
         default: break
+        }
+    }
+
+    @objc private func updatesMenu() {
+        if started && pageReady && window.attachedSheet == nil {
+            window.makeKeyAndOrderFront(nil)
+            publish(["type":"showUpdates"])
         }
     }
 
@@ -498,6 +520,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         }
         let app = menu("The Hivemind")
         app.addItem(withTitle: "关于 The Hivemind", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "软件更新…", action: #selector(updatesMenu), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "个性化设置…", action:#selector(preferencesMenu), keyEquivalent:",").target = self
         app.addItem(.separator())

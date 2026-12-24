@@ -6,18 +6,27 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ![四成员画布，采用离线示例数据](Docs/The-Hivemind.png)
 
-## 下载 The Hivemind 1.5.1
+## 下载 The Hivemind 1.5.2
 
 | 平台 | 安装包 | 运行条件 |
 | --- | --- | --- |
-| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/The-Hivemind-1.5.1-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
-| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/The-Hivemind-1.5.1-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen |
+| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.2/The-Hivemind-1.5.2-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
+| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.2/The-Hivemind-1.5.2-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen |
 
-[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.5.1) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/SHA256SUMS.txt) · [Windows 构建和测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240)
+[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.5.2) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.2/SHA256SUMS.txt) · [Windows 构建和测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51583561757)
 
 **Mac**　解压后将 `The Hivemind.app` 放入“应用程序”。应用采用本地临时签名，未经 Apple 公证。系统可能拦截下载的应用，也可按下方步骤从源码构建。
 
 **Windows**　完整解压到可写的本机目录，打开 `The Hivemind\The Hivemind.exe`。便携包内含 .NET 和 Python，未做 Authenticode 签名。可接入 Codex、Antigravity CLI、dsh 和本地模型。当前预览版不支持 Claude Cage、已有桌面对话绑定或外部配对，不会启用本机 Claude。详见 [Windows 使用和构建指南](Windows/README.md)。
+
+## 检查软件更新
+
+从 1.5.2 开始，打开 **个性化设置 → 软件更新** 可以查看当前版本、GitHub 最新稳定版和上次成功检查的时间。Mac 也可从 **The Hivemind → 软件更新…** 进入。旧版用户需先手动安装一次 1.5.2 或更新版本。
+
+- **自动检查更新** 默认开启。首次选择 Agent 后、应用启动、回到前台或系统唤醒时按需检查，无需打开工作间。检查成功后 24 小时内不会重复自动查询。应用空闲时没有定时检查。关闭开关会立即保存，仍可点击 **检查更新**。
+- 发现新版后，顶栏显示版本号。点击提示查看详情，选择 **查看发布页** 才会用默认浏览器打开[本项目的 GitHub 发布页](https://github.com/LaKrymira/The-Hivemind/releases/latest)。工作台不会自行下载、安装或重启。
+- 请求只访问 GitHub 的[最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，不使用 GitHub 登录凭据或模型密钥，不发送项目路径、对话或文件。只取正式版版本号与缓存校验标识，忽略草稿和预发布版。
+- 断网或限流时会显示原因，保留上次成功结果。失败后至少 30 分钟才会在下一次前台事件中自动重试，并遵守服务端的限流时间。开关、版本、缓存标识与检查时间保存在本机应用数据目录的 `updates.json` 中，与工作间和 Agent 配置分开。
 
 以下安装说明、桌面联动和 ⌘ 快捷键适用于 macOS。
 
@@ -26,7 +35,7 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 在 Apple Silicon Mac 上准备 macOS 14 或更新版本、Xcode Command Line Tools 和 Python 3.11 或更新版本。已登录 GitHub CLI 且有仓库访问权限时，可执行以下命令。
 
 ```sh
-gh repo clone LaKrymira/The-Hivemind -- --branch v1.5.1
+gh repo clone LaKrymira/The-Hivemind -- --branch v1.5.2
 cd The-Hivemind
 ./build.sh
 open "build/The Hivemind.app"
@@ -392,3 +401,13 @@ macOS 的 `./verify.sh` 通过 441 项 Python 测试、49 次 WebKit 渲染及 2
 **更新内容**　将 `windows/port` 合入 `main`。在 [GitHub Release v1.5.1](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.5.1) 集中提供 Apple Silicon 和 Windows x64 两个独立安装包及校验文件。下载入口改为正式发布地址，保留上方的构建记录。
 
 **实现方法与工具**　使用 Git 合并分支，使用 GitHub CLI 发布指定的 ZIP 和 `SHA256SUMS.txt`。Mac 包移除了 AppleDouble、UID 和 GID 等本机元数据，使用 Python `zipfile`、`ditto` 和 `codesign` 逐项检查内容、可执行权限与签名。Windows 沿用已通过原生测试的便携包，核对 ZIP 完整性、内嵌运行库和 SHA-256。
+
+### 同日补充 · The Hivemind 1.5.2
+
+**更新内容**　Mac 和 Windows 新增软件更新页、顶栏新版提醒、自动检查开关和手动检查。用户确认后才在系统浏览器中打开本项目的发布页。修复部分 Mac 上 Python 缺少默认证书导致 GitHub 和 dsh 余额请求失败的问题。
+
+**实现方法与工具**　原生宿主从应用包和程序集读取当前版本。引擎使用 HTTPS 访问公开的 GitHub Releases 接口，用数字比较主、次、修订版本号，保存 ETag 并处理 `304`、限流和断网。更新状态单独推送到 WebKit 和 WebView2，避免覆盖表单草稿。Mac 缺少默认根证书时读取系统证书文件，保留证书链及域名验证。新增离线 Python 用例、三种宽度的 WebKit 场景和原生窗口联调。
+
+**验证**　[1.5.2 的 Windows 实测](https://github.com/LaKrymira/The-Hivemind/actions/runs/51583561757)基于 `ee371ba`，在 Windows Server 2025 x64 上通过 102 项 Python 测试和 20 项原生窗口及生命周期检查，5 项平台专属测试跳过。核对首次接入前不发起检查、无工作间时切换开关、离线手动检查、读回版本号，以及用户包解压后的启动与退出。未在 Windows 10/11 实机上运行。
+
+macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 26 项原生联调，4 项 Windows 专属测试跳过。另从解压的应用包启动隔离引擎，匿名查询真实稳定版，核对较旧与较新客户端的提示、条件请求及重启后的设置。Windows 测试使用离线响应。两端均核对安装包内容和 SHA-256，构建完成后移除一次性测试触发文件。

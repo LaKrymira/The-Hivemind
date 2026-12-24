@@ -30,6 +30,13 @@ def compile_test(stage, bundle_id):
     subprocess.run([sys.executable, '-B', ROOT/'Tools/pack_web.py', resources/'Web/index.html'], check=True)
     for path in (ROOT / 'Engine').glob('*.py'):
         shutil.copyfile(path, engine / path.name)
+    # Stub the only update transport in the disposable engine, not the
+    # controller. Test the native version, cache and UI without external I/O.
+    with (engine / 'updates.py').open('a', encoding='utf8') as fixture:
+        fixture.write("""
+async def read_github(etag):
+    return ("9.8.8" if etag else "9.8.7"), '"native-fixture"'
+""")
     shutil.copytree(ROOT / 'Engine' / 'Handbook', engine / 'Handbook')
     # Build the disposable package from scratch. Never include the real providers.
     (engine / 'adapters' / '__init__.py').touch()

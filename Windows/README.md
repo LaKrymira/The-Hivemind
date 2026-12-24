@@ -1,22 +1,31 @@
-# The Hivemind 1.5.1 · Windows x64 预览版
+# The Hivemind 1.5.2 · Windows x64 预览版
 
 目标环境为 Windows 10/11 x64。便携包内含 .NET 桌面运行库和嵌入式 Python。首次使用需要系统已安装 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。包内没有模型、账号、密钥、Node.js 或 Agent 客户端。此预览版未进行 Authenticode 签名，请从可信来源下载并核对校验值。
 
 ## 从压缩包开始
 
-1. 如果下载的是 GitHub Actions 产物，先解压外层文件，在包含内层 zip 和 `.sha256` 的目录运行下方 PowerShell 命令。直接取得内层包时可对照构建日志中的 SHA-256。
+1. 从 [GitHub 发布页](https://github.com/LaKrymira/The-Hivemind/releases/latest) 下载 Windows zip 和校验文件 `SHA256SUMS.txt`，放在同一目录中，运行下方 PowerShell 命令。若使用 GitHub Actions 产物，先解压外层文件，在包含内层 zip 和 `.sha256` 的目录中执行。
 2. 完整解压到当前用户可写的本机目录。打开 `The Hivemind\The Hivemind.exe`。不要只复制 exe 或直接在压缩包内运行。
 3. 首次启动先选择需要的 Agent 和新工作间的 Supervisor。未选择的来源不会探测、发消息或计费。建议先用空目录熟悉工作流。
 4. 按 **Ctrl+O** 选择本机项目文件夹，也可把文件夹拖到 exe 上，或在启动时指定 `--workspace "D:\Work\示例项目"`。请选择具体的普通文件夹，避免网络共享、链接、联接、整块磁盘、用户主目录和应用数据目录。
 5. 双击画布空白处或按 **Ctrl+N** 添加成员。用 **Ctrl+,** 打开偏好设置，**Ctrl+Shift+U** 切换额度悬浮窗，**Ctrl+Enter** 确认或提交。画布支持 Ctrl 加滚轮缩放和中键平移。
 
 ```powershell
-$zip = 'The-Hivemind-1.5.1-win-x64.zip'
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256" -Raw).Substring(0,64)) {
+$zip = 'The-Hivemind-1.5.2-win-x64.zip'
+$checksums = if (Test-Path -LiteralPath "$zip.sha256") { "$zip.sha256" } else { 'SHA256SUMS.txt' }
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+if ((Get-Content -LiteralPath $checksums) -contains "$hash  $zip") {
+    Expand-Archive -LiteralPath $zip -DestinationPath .\Hivemind-preview
+} else {
     throw 'SHA-256 mismatch'
 }
-Expand-Archive -LiteralPath $zip -DestinationPath .\Hivemind-preview
 ```
+
+## 软件更新
+
+按 **Ctrl+,** 打开 **个性化设置 → 软件更新**，可查看当前版本、最新稳定版和上次成功检查的时间。默认开启自动检查。首次选择 Agent 前不会自动联网检查版本。选好后，应用在启动、回到前台或从睡眠唤醒时按需查询 GitHub，无需打开工作间。检查成功后 24 小时内不会再次自动查询，失败后会延迟重试。关闭开关即保存，仍可点击 **检查更新**。
+
+发现新版后，点击顶栏的新版提示，再点 **查看发布页**，才会用系统浏览器打开发行页。应用不会自动下载或安装。请手动下载并核对新版包，退出旧版后将新版完整解压到新目录。账户设置和工作间数据保存在原来的本机数据目录中。
 
 ## 支持范围
 
@@ -44,13 +53,19 @@ npm 启动器只通过官方安装目录中的 `node.exe` 启动，不能选择 
 
 ## 从源码构建和复测
 
-在 Windows x64 上安装 .NET 10 SDK、PowerShell 7.2 以上、Python 3.11 以上并确保 `python` 可用。安装上述 WebView2 运行时。使用仓库的 `windows/port` 分支，在仓库根目录运行下列命令。
+在 Windows x64 上安装 .NET 10 SDK、PowerShell 7.2 以上、Python 3.11 以上并确保 `python` 可用。安装上述 WebView2 运行时。在仓库根目录运行下列命令。
 
 ```powershell
 ./Windows/build.ps1 -WithTests
 ./Tests/Windows/verify.ps1
 ```
 
-单独运行 `./Windows/build.ps1` 即可构建用户版。首次构建需下载 NuGet 包和 [Python 3.14.11 x64 官方嵌入式包](https://www.python.org/downloads/release/python-31411/)，脚本会先核对固定的 SHA-256。输出在 `build/windows/The-Hivemind-1.5.1-win-x64.zip` 及同名 `.sha256`。构建脚本会将之前的构建目录移到 `build/windows/previous-*`，便于手动回退。
+单独运行 `./Windows/build.ps1` 即可构建用户版。首次构建需下载 NuGet 包和 [Python 3.14.11 x64 官方嵌入式包](https://www.python.org/downloads/release/python-31411/)，脚本会先核对固定的 SHA-256。输出在 `build/windows/The-Hivemind-1.5.2-win-x64.zip` 及同名 `.sha256`。构建脚本会将之前的构建目录移到 `build/windows/previous-*`，便于手动回退。
 
-测试使用临时数据目录、固定回复的回环服务、模拟客户端和独立的 WinForms 测试程序，不调用付费模型。`-TestFreshRunner` 仅适用于新建的 GitHub 托管运行器，会多启动一次实际解压的用户版。测试程序、测试数据和截图均未装入便携包。
+测试使用临时数据目录、固定回复的回环服务、模拟客户端和独立的 WinForms 测试程序，不调用付费模型。测试宿主禁用更新联网，核对程序集版本、开关持久化和离线检查提示。`-TestFreshRunner` 仅适用于新建的 GitHub 托管运行器，会多启动一次实际解压的用户版，停留在初次选择 Agent 的界面后退出。测试程序、测试数据和截图均未装入便携包。
+
+## 更新记录
+
+### 2026-12-24 · 1.5.2
+
+新增软件更新设置和稳定版提示。WinForms 从程序集读取版本，Python 引擎管理检查时间和本机开关，WebView2 校验用户操作后才允许打开固定的发布页。PowerShell 构建和复测统一使用单个 LF 结尾的 SHA-256 校验文件。
