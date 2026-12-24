@@ -15,11 +15,12 @@ from canvas import Canvas, point
 from handbook import Books
 from preferences import Preferences, EXTRA, settings_for
 from roster import starter
-from sources import DESKTOP
+from sources import DESKTOP, WINDOWS
+from balance import AccountBalance
 
 
 class Studio(Preferences, Workflow, Canvas):
-    def __init__(self, send, store=None, modules=None, *, interactive=False):
+    def __init__(self, send, store=None, modules=None, *, interactive=False, balance_reader=None):
         self.interactive = interactive
         self.send = send
         self.store = store or Store()
@@ -35,6 +36,7 @@ class Studio(Preferences, Workflow, Canvas):
         self.reset_canvas()
         self.runtime = {}
         self.providers = {}
+        self.balance = AccountBalance(lambda: self.changed(False), balance_reader)
         self.sync_extras()
         self.gravity_watch = None
         self.gravity_pending = False
@@ -84,7 +86,9 @@ class Studio(Preferences, Workflow, Canvas):
     def module(self, name):
         check(name in PROVIDER and name != "peer", "请选择支持的引擎。")
         if name not in self.modules:
-            self.modules[name] = importlib.import_module("adapters." + name)
+            check(not WINDOWS or name != "cage", "Claude Cage 暂不支持 Windows。")
+            module = "gravity_windows" if WINDOWS and name == "gravity" else name
+            self.modules[name] = importlib.import_module("adapters." + module)
         return self.modules[name]
 
     def member(self, ident):
@@ -131,6 +135,7 @@ class Studio(Preferences, Workflow, Canvas):
         room = self.room_sessions(participants)
         for b in self.bees:
             row = b | self.live(b["id"])
+            row.pop("windowsOwnedSession", None)
             row["replies"] = len(row.pop("mail", ()))
             if self.codex_held(b):
                 row["codexInUse"] = True
@@ -156,7 +161,12 @@ class Studio(Preferences, Workflow, Canvas):
                 row["listening"] = b["id"] in self.relay.receiving
                 row["unread"] = sum(not m["read"] for m in self.state["peers"].get(b["id"], {}).get("queue", []))
             bees.append(row)
-        return dict(type="state", root=self.root, bees=bees, providers=self.providers, room=room,
+        # Account money is native UI state only. It never enters the persisted
+        # project, provider settings, member prompts or peer messages.
+        providers = self.providers.copy()
+        if "dsh" in providers and self.source_enabled("dsh"):
+            providers["dsh"] = providers["dsh"] | dict(balance=self.balance.public)
+        return dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
                     preferences=self.public_preferences(),
                     approvals=[p[0] for p in self.pending.values()], busy=bool(self.jobs) or self.stopping,
                     configuring=self.configuring, paused=not self.gate.is_set(), swarming=bool(self.pipeline),
@@ -276,6 +286,11 @@ class Studio(Preferences, Workflow, Canvas):
                   "请在个性化设置中启用该模型来源。")
             if model:
                 settings_for(p, self.preferences[p] | {"model":model})
+        if WINDOWS:
+            owned = (before and not before["attached"] and p == before["provider"] == "codex"
+                     and before["session"] == session == before.get("windowsOwnedSession"))
+            check(values.get("joinOriginal") is None and (not session or owned),
+                  "Windows 只支持工作台创建的专属会话，请清除原绑定。")
         if session and (not before or before["session"] != session or before["provider"] != p):
             check(any(s["id"] == session for s in self.providers.get(p, {}).get("sessions", [])),
                   "请选择已发现的当前目录会话。")
@@ -331,6 +346,7 @@ class Studio(Preferences, Workflow, Canvas):
         if before and (p, session) != (before["provider"], before["session"]):
             values.pop("usage", None)
             values.pop("shortUsage", None)
+            values.pop("windowsOwnedSession", None)
         if before:
             rows[self.bees.index(before)] = values
         else:
@@ -432,6 +448,7 @@ class Studio(Preferences, Workflow, Canvas):
             check(can_hide,
                   "临时分工不能替代已接入的原会话。")
             spec.update(ephemeral=True, session="", noFork=True, managed=True)
+            spec.pop("windowsOwnedSession", None)
             generation = self.generation
             def push(e):
                 if self.generation != generation or self.temporary.get(ident) is not instance:
@@ -454,7 +471,8 @@ class Studio(Preferences, Workflow, Canvas):
         no_fork = bool(phase and private and b["provider"] == "codex")
         spec["managed"] = bool(phase and private)
         mode = (spec["write"], no_fork, spec["managed"])
-        if (private or b["provider"] == "cage") and self.adapter_modes.get(ident, mode) != mode:
+        reset_mode = private or b["provider"] == "cage" or (WINDOWS and b["provider"] == "gravity")
+        if reset_mode and self.adapter_modes.get(ident, mode) != mode:
             check(ident not in self.observers, "请先取消此成员的专属会话观察，再切换派工模式。")
             await self.release(ident)
         yield self.adapter(spec, no_fork=no_fork)
@@ -473,8 +491,8 @@ class Studio(Preferences, Workflow, Canvas):
                     raise ValueError("会话已切换，未向之前的工作间提交任务。")
             spec = self.with_settings(dict(b))
             if b["provider"] == "codex" and b.get("attached") is False:
-                spec["forkOnConflict"] = not no_fork
-                if no_fork:
+                spec["forkOnConflict"] = not (WINDOWS or no_fork)
+                if WINDOWS or no_fork:
                     spec["noFork"] = True
             instance = self.module(b["provider"]).Adapter(self.root, spec, push)
             self.adapters[ident] = instance
@@ -512,7 +530,7 @@ class Studio(Preferences, Workflow, Canvas):
     def track(self, b):
         """Watch public state and counters for a validated binding, never replies."""
         ident, sid, provider = b["id"], b.get("session"), b["provider"]
-        if (not self.selected_member(b) or not sid or self.closed or self.switching or ident in self.observers or
+        if (WINDOWS or not self.selected_member(b) or not sid or self.closed or self.switching or ident in self.observers or
                 provider not in ("codex","gravity") or self.trackers.get(ident, (None,))[0] == sid):
             return
         module = self.module(provider)
@@ -556,7 +574,7 @@ class Studio(Preferences, Workflow, Canvas):
 
     def observe(self, b):
         ident = b["id"]
-        if (not self.selected_member(b) or self.private_mode or ident in self.observers
+        if (WINDOWS or not self.selected_member(b) or self.private_mode or ident in self.observers
                 or not b.get("session") or b["provider"] in ("peer", "cage", *EXTRA)):
             return
         self.untrack(ident)
@@ -677,6 +695,14 @@ class Studio(Preferences, Workflow, Canvas):
             s = e["id"]
             member = self.member(ident)
             origin = e.get("forkedFrom")
+            if WINDOWS:
+                check(not origin and member["provider"] == "codex" and not member["attached"]
+                      and isinstance(s, str) and s and (not member["session"] or
+                      member["session"] == s == member.get("windowsOwnedSession")),
+                      "专属会话不匹配，未更改原会话。")
+                check(not any(b["id"] != ident and b["session"] == s for b in self.bees),
+                      "会话已绑定其他成员。")
+                member["windowsOwnedSession"] = s
             if origin:
                 check(member["provider"] == "codex" and member["attached"] is False
                       and origin == member["session"] and s and s != origin,
@@ -796,7 +822,7 @@ class Studio(Preferences, Workflow, Canvas):
 
         async def query():
             try:
-                result = await asyncio.wait_for(read(), 35)
+                result = await asyncio.wait_for(read(self.root) if WINDOWS else read(), 35)
                 rows = limits(result.get("limits"))
             except Exception:
                 result = dict(quotaDetail="额度查询未完成，可重试或在 Antigravity 的 Models & Usage 中查看。")
@@ -889,6 +915,7 @@ class Studio(Preferences, Workflow, Canvas):
             return
         if not provider:
             self.desktop_status()
+            self.balance.request()
         now = stamp()
         for name in ((provider,) if provider else DESKTOP):
             if name not in DESKTOP or not self.source_enabled(name):
@@ -922,11 +949,13 @@ class Studio(Preferences, Workflow, Canvas):
                 or connection_gen is not None and connection_gen != self.generation):
             return
         gen, root = self.generation, self.root
+        if provider in (None, "dsh"):
+            self.balance.request()
         if provider in EXTRA:
             self.sync_extras()
             self.changed(False)
             return
-        if provider in (None, "cage") and not automatic:
+        if not WINDOWS and provider in (None, "cage") and not automatic:
             self.desktop_status()
         if provider in (None, "gravity") and connection_gen is None:
             self.refresh_quota()
@@ -1123,6 +1152,7 @@ class Studio(Preferences, Workflow, Canvas):
 
     async def close(self):
         self.closed = True
+        await self.balance.close()
         if self.desktop_watch:
             await self.desktop_watch.aclose()
             self.desktop_watch = None
@@ -1162,6 +1192,15 @@ class Studio(Preferences, Workflow, Canvas):
         if action == "open":
             await self.open(params["path"],params.get("copyFrom"))
             return
+        if (action == "discover" and params.get("provider") in (None, "dsh")
+                and params.get("root", "") == self.root and not self.closed and not self.switching):
+            # Account refresh is independent of opening a workspace or probing
+            # other desktop providers. A manual general refresh includes it.
+            self.balance.request(manual=True)
+            if not self.root or params.get("provider") == "dsh":
+                self.sync_extras()
+                self.changed(False)
+                return
         check(not self.switching, "正在切换项目。")
         check(self.root and params.get("root") == self.root, "请选择当前项目文件夹。")
         if action == "files":
@@ -1189,6 +1228,7 @@ class Studio(Preferences, Workflow, Canvas):
         elif action == "discover":
             self.launch(self.discover(params.get("provider")))
         elif action == "configure":
+            check(not WINDOWS, "Windows 版不绑定桌面客户端。")
             await self.configure(params["provider"], params["option"])
         elif action == "preview":
             path, root = params["path"], self.root
@@ -1222,6 +1262,7 @@ class Studio(Preferences, Workflow, Canvas):
         elif action == "remove":
             await self.remove(params["id"])
         elif action == "observe":
+            check(not WINDOWS, "Windows 版不观察桌面会话。")
             b = self.member(params["id"])
             check(b["id"] not in self.live_tasks, "请先结束该成员的工作。")
             if params.get("on"):

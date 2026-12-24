@@ -24,7 +24,7 @@ function rightPanel(){
       ${btn("details",ico("info",14)+"详情",sel.id,"mini")}</div>
    </div>
 `:'');
- const held=chat&&!un?S.bees.filter(b=>b.codexInUse&&(sel?b.id===sel.id:b.enabled)):[];
+ const held=!onWindows()&&chat&&!un?S.bees.filter(b=>b.codexInUse&&(sel?b.id===sel.id:b.enabled)):[];
  $('approvals').hidden=!un&&!held.length;
  const locks=held.map(b=>`<div class="codexBranch">
   <div>${ico('branch',15)}<b class="clip">${h(b.name)}</b><span>已在 Codex 中打开</span>
@@ -84,9 +84,12 @@ function updateStream(packet){
 }
 function sendState(){
  const pending=ui.progress||S.stopping||S.configuring;
- $('send').disabled=!!pending||!S.root||!$('prompt').value.trim()||(S.busy&&ui.target==='flow');
+ const direct=onWindows()&&ui.target!=='flow'&&find(ui.target);
+ const blocked=direct?.sourceDisabled?'来源未接入':direct?.provider==='gravity'&&privateRoom()?'不支持临时协作':'';
+ $('send').disabled=!!pending||!!blocked||!S.root||!$('prompt').value.trim()||(S.busy&&ui.target==='flow');
+ if(onWindows())$('send').title=blocked||'发送 · Ctrl+Enter';
  dom('send',ico('arrow',17)+(isAuto()?'派工':ui.target==='flow'?'启动':'发送'));
- $('kbd').textContent=S.busy&&ui.target==='flow'?(supervised()?'主管协调中':'可单独追加消息'):'⌘ ↵ 发送';
+ $('kbd').textContent=blocked||(S.busy&&ui.target==='flow'?(supervised()?'主管协调中':'可单独追加消息'):onWindows()?'Ctrl+Enter 发送':'⌘ ↵ 发送');
 }
 function totals(){
  const known=S.bees.filter(b=>b.usage?.total!=null);
@@ -112,13 +115,32 @@ function usageRow(b){
   ${u.at?`<small class="subtle">${u.scope==='turn'?'已采集的轮次':'会话累计'} · ${at(u.at,true)}</small>`:''}
  </div>`;
 }
+function balancePanel(preferences=false){
+ const b=dshBalance();
+ const refresh=btn('refreshBalance',ico('retry',13)+(b.status==='loading'?'查询中':'刷新余额'),'dsh','mini','仅查询 dsh 余额',!b.canRefresh);
+ const action=!preferences&&b.status==='missing'?btn('preferences',ico('lock',13)+'设置密钥','dsh','mini'):refresh;
+ const summary=b.items.map(r=>`<div class="balanceItem">
+   <div class="balanceTotal"><span>${r.currency} · ${b.previous?'上次余额':'总余额'}</span><b>${r.total}</b></div>
+   <div class="balanceParts"><span>赠金 <b>${r.granted}</b></span><span>充值 <b>${r.toppedUp}</b></span></div>
+  </div>`).join('');
+ const state=b.previous&&b.insufficient?b.label+' · 上次余额不足':b.label;
+ return `<div class="balancePanel ${b.tone}">
+  <div class="balanceHead"><strong>${badge({provider:'dsh'},17)}${preferences?'dsh 账户余额':'DeepSeek Harness'}</strong>${action}</div>
+  <div class="balanceBody" role="status" aria-live="polite">
+   ${b.label==='余额'?'':`<div class="balanceFlag">${h(state)}</div>`}
+   ${summary}
+   ${b.time?`<div class="balanceTime">${b.previous?'上次更新':'更新时间'} ${h(b.time)}</div>`:''}
+   ${b.detail?`<div class="balanceDetail">${h(b.detail)}</div>`:''}
+  </div></div>`;
+}
 function quota(p){
+ if(p==='dsh')return `<section class="quota" data-engine="dsh">${balancePanel()}</section>`;
  const info=S.providers[p]||{}, limits=validLimits(info), loading=info.loading||info.refreshing||info.quotaLoading;
  const expired=info.limits?.length&&!limits.length;
  const source=info.quotaAt?'Antigravity CLI':info.fromCall?'会话上报':p==='cage'?'Cage 默认账号':'连接检查';
- const message=textSource(p)?(p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':'Harness 返回 Token 统计，当前未接入账户余额。'):loading&&!limits.length?'正在后台查询，可继续工作。':
+ const message=p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':loading&&!limits.length?'正在后台查询，可继续工作。':
   info.quotaDetail||(expired?'数据已过期，请刷新查看最新额度。':!limits.length?
-  p==='gravity'?'Antigravity 暂无可用额度数据。可在 Models & Usage 中核对。':p==='cage'?'在 Debian 里查询 Claude Cage 默认账号，或等待任务上报。':'暂未上报，已有 Token 统计见「用量」。':'');
+  p==='gravity'?(onWindows()?'独立 CLI 暂未上报额度。':'Antigravity 暂无可用额度数据。可在 Models & Usage 中核对。'):p==='cage'?'在 Debian 里查询 Claude Cage 默认账号，或等待任务上报。':'暂未上报，已有 Token 统计见「用量」。':'');
  return `<div class="quota" data-engine="${p}"><div class="line"><strong>${badge({provider:p},19)} ${h(aliases[p])}</strong>
  <span class="sourceState">${loading?dot('running')+' 更新中':limits.length?'剩余':expired?'已过期':'未上报'}</span></div>
  ${S.root&&limits.length&&info.available===false&&!info.loading?`<p class="quotaOffline">${dot('waiting')} 当前工作间${connectionLabel(info)}。这里显示的是账号额度。 ${btn('links','查看连接','','textBtn')}</p>`:''}
@@ -133,14 +155,14 @@ function validLimits(info){
  return (info.limits||[]).filter(l=>Number.isFinite(l.percent)&&l.percent>=0&&l.percent<=100&&(!l.reset||l.reset*1000>Date.now())&&(!info.limitUntil||info.limitUntil>Date.now()));
 }
 function quotaPanel(){
- dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立额度悬浮窗 · ⌘⇧U')+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
+ dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立额度悬浮窗 · '+quotaShortcut())+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
  ${providerKeys().map(quota).join('')}
- <p class="fine">仅显示来源实际提供的额度，15 分钟后隐藏旧数据。</p>`);
+ <p class="fine">${providerKeys().includes('dsh')?'订阅额度过期后隐藏。dsh 过期金额标为上次余额。':'仅显示来源实际提供的额度，15 分钟后隐藏旧数据。'}</p>`);
 }
 function usagePanel(){
  const u=totals(), sel=ui.allUsage?null:find(ui.selected);
  dom('meters',`<div class="totals"><div class="line"><strong>全组累计 Token</strong>${ib('discover','retry','更新用量与连接')}</div>
-   <b class="amount">${u.count?num(u.sum):'—'}</b><p>${u.count}/${S.bees.length} 位成员有记录 · 含已接入会话的历史</p>${shareLegend(u.sum)}</div>
+   <b class="amount">${u.count?num(u.sum):'—'}</b><p>${u.count}/${S.bees.length} 位成员有记录${onWindows()?'':' · 含已接入会话的历史'}</p>${shareLegend(u.sum)}</div>
  <div class="usageSection">${sel?'当前成员':'成员上下文'}</div>${(sel?[sel]:S.bees).map(usageRow).join('')}
  <p class="fine">输入包含缓存命中。上下文取最近一次模型请求，各端的统计范围有所不同。未报告窗口大小时只显示实际用量。</p>`);
 }

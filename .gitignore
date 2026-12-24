@@ -13,3 +13,9 @@ __pycache__/
 .venv/
 node_modules/
 .swarm-studio/
+
+# Windows build outputs
+Windows/bin/
+Windows/obj/
+*.csproj.user
+.vs/

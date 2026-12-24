@@ -34,7 +34,7 @@ def compile_test(stage, bundle_id):
     # Build the disposable package from scratch. Never include the real providers.
     (engine / 'adapters' / '__init__.py').touch()
     shutil.copyfile(ROOT / 'Engine/adapters/file_events.py', engine / 'adapters/file_events.py')
-    for extra in ("local", "dsh"):
+    for extra in ("local", "dsh", "wincli", "winjob"):
         shutil.copyfile(ROOT/'Engine/adapters'/(extra+'.py'), engine/'adapters'/(extra+'.py'))
     for provider in ('codex', 'gravity', 'cage'):
         shutil.copyfile(HERE / 'provider.py', engine / 'adapters' / (provider + '.py'))

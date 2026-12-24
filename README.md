@@ -1,17 +1,32 @@
 # The Hivemind
 
-macOS 蜂群工作台。按自己的需要接入 **Codex、Antigravity、Claude Code（Claude Cage）、DeepSeek Harness（dsh）和本地模型**。Claude 只在 Debian 的 Cage 内运行。原来的 Agent Lens 独立保留。
+macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。按自己的需要接入 **Codex、Antigravity、Claude Code（Claude Cage）、DeepSeek Harness（dsh）和本地模型**。Claude 只在 Debian 的 Cage 内运行。原来的 Agent Lens 独立保留。
 
 打开窗口或查看已有记录无需向模型发任务。工作间可以是你选定的任意项目目录。
 
 ![四成员画布，采用离线示例数据](Docs/The-Hivemind.png)
+
+## 下载 The Hivemind 1.5.1
+
+| 平台 | 安装包 | 运行条件 |
+| --- | --- | --- |
+| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/The-Hivemind-1.5.1-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
+| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/The-Hivemind-1.5.1-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen |
+
+[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.5.1) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.5.1/SHA256SUMS.txt) · [Windows 构建和测试记录](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240)
+
+**Mac**　解压后将 `The Hivemind.app` 放入“应用程序”。应用采用本地临时签名，未经 Apple 公证。系统可能拦截下载的应用，也可按下方步骤从源码构建。
+
+**Windows**　完整解压到可写的本机目录，打开 `The Hivemind\The Hivemind.exe`。便携包内含 .NET 和 Python，未做 Authenticode 签名。可接入 Codex、Antigravity CLI、dsh 和本地模型。当前预览版不支持 Claude Cage、已有桌面对话绑定或外部配对，不会启用本机 Claude。详见 [Windows 使用和构建指南](Windows/README.md)。
+
+以下安装说明、桌面联动和 ⌘ 快捷键适用于 macOS。
 
 ## 从源码运行
 
 在 Apple Silicon Mac 上准备 macOS 14 或更新版本、Xcode Command Line Tools 和 Python 3.11 或更新版本。已登录 GitHub CLI 且有仓库访问权限时，可执行以下命令。
 
 ```sh
-gh repo clone LaKrymira/The-Hivemind
+gh repo clone LaKrymira/The-Hivemind -- --branch v1.5.1
 cd The-Hivemind
 ./build.sh
 open "build/The Hivemind.app"
@@ -38,7 +53,7 @@ open "build/The Hivemind.app"
 | 本地模型 | 先启动兼容 OpenAI Chat Completions 的本机服务。可选 Ollama、LM Studio、llama.cpp 预设或自填包含 API 前缀的地址，例如 `http://127.0.0.1:11434/v1`。仅接受 `127.0.0.1`、`localhost` 和 `[::1]` | **测试连接** 会请求模型列表。选择或手填模型 ID，可填写真实上下文上限。应用不下载权重或管理模型服务 |
 | DeepSeek Harness | 本机已单独安装官方 `@deepseek-ai/dsh@0.3.0-rc.4`。路径可留空，或指定受信任的官方 `dsh` 或 `lib/bin.js`。选用模型并输入自己的 DeepSeek 密钥 | **测试连接** 只核对程序和 Node.js，不消耗 API 额度。实际调用时通过 dsh 发送任务文字，可能产生费用 |
 
-密钥在 macOS 原生输入框录入，仅供本次启动和当前目标使用。更换目标、取消接入或退出将清除相应凭据。已由启动环境提供的 `DEEPSEEK_API_KEY` 只供默认安装位置的 dsh 使用。密钥不写入工作间、岗位文件或界面快照。
+密钥在原生输入框录入，仅在本次启动中使用。dsh 密钥用于已确认的官方程序和 `api.deepseek.com` 的账户余额查询。更换目标、取消接入或退出将清除相应凭据。已由启动环境提供的 `DEEPSEEK_API_KEY` 只供默认安装位置的 dsh 使用。密钥不写入工作间、岗位文件或界面快照。
 
 安装包不含 dsh 或 Node.js。本机独立运行时位于 `~/.local/share/swarm-studio/runtimes/dsh-0.3.0-rc.4/`。其他电脑可按 [官方 CLI 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/README.md) 安装，当前验证过的包要求 Node.js `^24.22.3 || >=26.13.1`。工作台按 [headless 接口](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 启动独立只读进程，关闭工具，结束即退出。
 
@@ -179,6 +194,7 @@ Supervisor 的菜单与蜂群设置里还有 [模型分工指南](Docs/Handbook.
 - Claude Cage 采用主代理最近请求的总输入和该模型窗口。会话累计在可用时还包含子代理。插件配对的桌面对话不公开私有用量。
 - Antigravity 采用最近一次完整调用的输入加输出。只有能核对到对应模型的实际窗口才显示百分比。
 - 本地模型和 dsh 按实际返回的用量记录。缺少上限或账号额度时不推算剩余百分比。
+- **dsh 账户余额** 在 **个性化设置 → DeepSeek Harness** 启用并保存来源，录入本次密钥。顶部显示可用余额和币种，点金额查看充值余额、赠金及更新时间。悬浮窗也显示金额和明细。可直接点 **刷新余额**，无需打开工作间。查询使用 [DeepSeek 官方余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/)，不会把项目、提示或对话发给余额接口。CNY、USD 分列，不按汇率相加。查询失败或 15 分钟未更新时，旧金额标为上次读数。移除或更换密钥、取消接入、退出应用均会清除当前读数。
 - **额度**和独立悬浮窗显示各个窗口的**剩余百分比**及上游提供的重置时间。用量页中的上下文则显示已占比例。点 **刷新** 查询当前数据。启用了 Claude Cage 成员且数据过期时，工作台可在真实连接或前台事件后查询默认账号额度。手动点 **查询默认账号额度** 仍需确认。实际任务账号可能与默认账号不同。无数据会显示“未上报”。
 - 这台 Mac 的 Antigravity 会话只记录了 Token，没有 `quotaInfo`。工作台通过 Google 签名的 [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/#checking-usage-from-your-shell) 运行 `agy usage --json`，读取当前 CLI 登录账号的额度。本机可用的 Gemini 和 Claude / GPT 分组分别有每周及 5 小时窗口。此处 Claude / GPT 是 Antigravity 内的模型组，不涉及本机 Claude 客户端。账号、方案或团队不同，可上报的数据也会不同。
 - 打开工作间、回到前台、Mac 唤醒、已绑定会话结束或额度过期后的首次操作会按需检查状态。Antigravity 相同的在途查询会合并，30 秒超时。Cage 自动额度查询至少间隔 90 秒，进行中的工作保持原会话。后台检查不在 Debian 里重新探测模型列表。查询失败时保留未过期的快照和采样时间，超过 15 分钟或到达对应重置时间后隐藏该项。重新打开有过期数据的悬浮窗会尝试刷新一次。没有定时联网或目录轮询。
@@ -187,7 +203,7 @@ Supervisor 的菜单与蜂群设置里还有 [模型分工指南](Docs/Handbook.
 
 ## 构建与检查
 
-在仓库根目录运行 `./verify.sh` 可执行离线测试并生成临时签名的 `build/The Hivemind.app`。只构建可使用 `./build.sh`。应用记录构建时使用的 Python 路径，移到其他 Mac 后建议在目标机重建。请同时只运行一份客户端。
+在仓库根目录运行 `./verify.sh` 可执行离线测试并生成临时签名的 `build/The Hivemind.app`。只构建可使用 `./build.sh`。应用先检查构建时的 Python 路径，再查找 Homebrew、用户本地目录与 Python 官方安装目录中的解释器。请同时只运行一份客户端。
 
 若本机装有上述 dsh，可单独运行以下离线检查。它会启动真实 CLI，并让本机模拟服务回应一次单独请求和一轮三阶段派工，不需要真实密钥。
 
@@ -350,3 +366,29 @@ Swarm Studio 更名为 The Hivemind，保留原应用标识、工作间、成员
 **更新内容**　通过安装版的 dsh 适配器向 DeepSeek 发出一次独立的短句请求，`deepseek-flash` 按要求返回 `HIVE_OK`。测试结束后清理临时目录，未更改工作间和接入配置。补充从干净检出构建应用的步骤。
 
 **实现方法与工具**　使用 Git 与 GitHub CLI 独立管理 The Hivemind 源码。提交范围限于应用、文档和测试等项目文件，排除工作间数据、凭据、构建目录和第三方运行时。
+
+### 同日补充 · Windows x64 预览版
+
+**更新内容**　增加独立的 Windows 桌面入口和便携构建。复用成员画布、主对话、岗位 Markdown、工作流与用量条。增加 Windows 文件监听、原生密钥框、额度浮窗、快捷键和个人数据目录。Windows 只允许工作台自身的 Codex 专属或临时会话，Antigravity 使用独立 CLI。未经选择的来源不探测。
+
+**实现方法与工具**　通过 The Hivemind 分派实现，Antigravity 编写进程通信和文件监听，Claude Cage 内的 Claude Code 负责路径、存储与命令行适配。使用 .NET 10 WinForms、WebView2、嵌入式 CPython、标准管道、FileSystemWatcher 和 Windows Job Object。`Tests/Windows` 通过独立测试宿主验证窗口和事件，`Tests/test_win_*.py` 以离线样例、临时工作间和回环服务验证协议与隔离。macOS 的 `verify.sh` 同步增加 Windows 界面模拟回归。
+
+**验证**　[`6f275d7` 的一次性 Windows 原生测试](https://github.com/LaKrymira/The-Hivemind/actions/runs/51550070335)在 GitHub 托管的 Windows Server 2025 x64 上通过。Python 用例 76 项通过、5 项仅适用于 macOS 或 POSIX。独立 WinForms 测试窗口验证首次接入、四成员画布、额度浮窗、中文路径、文件新增与改名删除、预览和设置保存。另将用户版解压到新目录，确认 WebView2 和内置 Python 实际启动，关闭窗口后引擎退出。测试固定回复来自离线样例和回环服务，未连接真实模型账号。未在 Windows 10/11 实体电脑上试用。编译器的 `MSB3277` 警告来自 WebView2 一并引用的 WPF 程序集与 `WindowsBase` 的版本差异，WinForms 运行测试通过。
+
+同一代码在 macOS 运行 `./verify.sh`，Python 431 项通过、4 项 Windows 专属检查跳过，46 次界面渲染、24 项原生联调和应用签名校验通过。一次性云端测试结束后移除触发文件，保留本地构建和验证脚本。
+
+### 同日补充 · The Hivemind 1.5.1
+
+**更新内容**　macOS 与 Windows 增加 DeepSeek Harness 的可用余额、充值余额和赠金。额度条、详情页、dsh 设置与悬浮窗共用同一份带时间的余额读数，区分查询中、缺少密钥、余额不足、查询失败及上次读数。保留独立 Token 统计，金额不转换为订阅百分比。
+
+**实现方法与工具**　`Engine/balance.py` 通过 Python 标准库直接向官方 `GET /user/balance` 发送 HTTPS 查询，不跟随跳转。使用十进制原文显示金额。用户录入密钥、手动刷新和 dsh 任务结束会触发查询，同时完成的任务合并刷新。打开工作间、回到前台时按需检查。切换账户后丢弃旧请求的结果。仅在 UI 快照中加入经过字段筛选的金额，不进入工作间记录、岗位说明和模型输入。用模拟 HTTPS 响应、WKWebView、AppKit 和 WinForms 覆盖金额精度、币种、异常、撤销、并发与显示。
+
+**验证**　[1.5.1 的 Windows 构建与实测](https://github.com/LaKrymira/The-Hivemind/actions/runs/51554226240)使用提交 `36538e7`，在 GitHub 托管的 Windows Server 2025 x64 上完成。Python 86 项通过、5 项平台专属检查跳过。15 项窗口及生命周期检查覆盖 WebView2 余额详情、原生浮窗的金额精度和过期状态、目录事件，以及将便携包解压到新目录后启动和退出。未在 Windows 10/11 物理机上测试。
+
+macOS 的 `./verify.sh` 通过 441 项 Python 测试、49 次 WebKit 渲染及 25 项原生联调，另有 4 项 Windows 专属检查跳过。两端余额测试均使用模拟响应，无需真实密钥。一次性构建完成后移除云端触发文件，保留可在 Windows 本机运行的构建与测试脚本。
+
+### 同日补充 · 合并 Windows 支持并发布 1.5.1
+
+**更新内容**　将 `windows/port` 合入 `main`。在 [GitHub Release v1.5.1](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.5.1) 集中提供 Apple Silicon 和 Windows x64 两个独立安装包及校验文件。下载入口改为正式发布地址，保留上方的构建记录。
+
+**实现方法与工具**　使用 Git 合并分支，使用 GitHub CLI 发布指定的 ZIP 和 `SHA256SUMS.txt`。Mac 包移除了 AppleDouble、UID 和 GID 等本机元数据，使用 Python `zipfile`、`ditto` 和 `codesign` 逐项检查内容、可执行权限与签名。Windows 沿用已通过原生测试的便携包，核对 ZIP 完整性、内嵌运行库和 SHA-256。

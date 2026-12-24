@@ -1,20 +1,31 @@
 'use strict';
-// Preserve selection and typing when discovery finishes in an open editor.
-function sourceForm(existing=false){
- const p=$('provider').value,m=chosenBee,same=p===m.provider;
- if(p==='peer'){
-  $('sessionField').innerHTML='';
-  $('sourceControls').innerHTML='<p class="fine">通过消息桥接入。参与流水线时需在原会话接收并附上 replyTo 回复。</p>';
-  return;
- }
+// Windows can keep or reset this member's dedicated Codex session only.
+function windowsSession(provider,member){
+ const current=provider==='codex'&&member.provider==='codex'&&!member.attached&&member.session;
+ if(current)return selectEl('session',
+  opt(current,'当前专属会话 · '+current.slice(0,10),current)+opt('','新专属会话',current),'会话');
+ const mode=provider==='codex'?'工作台专属会话':provider==='gravity'?'独立 CLI':'独立推理';
+ return selectEl('session',opt('',mode,''),'会话',true);
+}
+function desktopSession(p,m,existing){
+ const same=p===m.provider;
  const sessions=unbound(p,m.id);
  const selected=existing?sessions[0]?.id||'':same?m.session||'':'';
  if(selected&&!sessions.some(s=>s.id===selected))sessions.unshift({id:selected,label:'当前会话 '+selected.slice(0,10),mode:'已关联'});
  const sessionTitle=s=>p==='codex'&&same&&s.id===m.session&&!m.attached?
   '当前专属会话 · '+s.id.slice(0,10):s.label+' · '+s.mode;
- $('sessionField').innerHTML=selectEl('session',opt('',textSource(p)?'独立推理':p==='gravity'?'新建项目会话':'工作台管理',selected)+
+ return selectEl('session',opt('',textSource(p)?'独立推理':p==='gravity'?'新建项目会话':'工作台管理',selected)+
   sessions.map(s=>opt(s.id,sessionTitle(s),selected)).join(''),'会话',textSource(p));
- $('sourceControls').innerHTML=`<div id="codexSwitch" hidden>${checkEl('joinCodex',false,'接入已打开的原会话，沿用它的权限和模型')}</div>
+}
+function sourceForm(existing=false){
+ const p=$('provider').value,m=chosenBee;
+ if(p==='peer'){
+  $('sessionField').innerHTML='';
+  $('sourceControls').innerHTML='<p class="fine">通过消息桥接入。参与流水线时需在原会话接收并附上 replyTo 回复。</p>';
+  return;
+ }
+ $('sessionField').innerHTML=onWindows()?windowsSession(p,m):desktopSession(p,m,existing);
+ $('sourceControls').innerHTML=(onWindows()?'':`<div id="codexSwitch" hidden>${checkEl('joinCodex',false,'接入已打开的原会话，沿用它的权限和模型')}</div>`)+`
   <div class="modelRow"><label for="model">模型与版本</label><div id="opusVersions" hidden></div></div>
   <select id="model" aria-describedby="providerHelp"></select>
   <div id="custom" hidden>${inp('modelCustom','','模型 ID','填入账号支持的完整模型标识符',160)}</div>
@@ -22,16 +33,18 @@ function sourceForm(existing=false){
  ui.modelState='';
  refreshModels(true);
 }
+// Preserve selection and typing when discovery finishes in an open editor.
 function refreshModels(sessionChanged=false){
  if(ui.dialog!=='edit'||!$('model')||!$('provider'))return;
  const p=$('provider').value,d=S.providers[p]||{},session=$('session').value;
- const meta=d.sessions?.find(s=>s.id===session),previous=chosenBee;
+ const meta=onWindows()?null:d.sessions?.find(s=>s.id===session),previous=chosenBee;
  const key=JSON.stringify([p,d.loading,d.models,d.modelNote,d.detail,meta?.id,meta?.model,meta?.status,meta?.mode,meta?.queueable,find(previous.id)?.codexInUse]);
  if(!sessionChanged&&ui.modelState===key)return;
+ const resetModel=sessionChanged&&(!onWindows()||!ui.modelState);
  ui.modelState=key;
- if(sessionChanged){$('joinCodex').checked=false;ui.previousPin=null}
- const keep=p===previous.provider&&session===(previous.session||'');
- const id=sessionChanged?(keep?previous.model||'':p==='cage'?meta?.model||'':''):$('model').value;
+ if(sessionChanged&&!onWindows()){$('joinCodex').checked=false;ui.previousPin=null}
+ const keep=p===previous.provider&&(onWindows()||session===(previous.session||''));
+ const id=resetModel?(keep?previous.model||'':p==='cage'?meta?.model||'':''):$('model').value;
  const choices=[...(d.models||[])];
  if(!choices.some(o=>!o.id))choices.unshift({id:'',label:'账号默认'});
  if(id&&id!=='*'&&!choices.some(o=>o.id===id))choices.push({id,label:modelLabel(id,p)});
@@ -62,14 +75,16 @@ function privateCodex(){
 function modelForm(){
  const p=$('provider').value,d=S.providers[p]||{};
  if(p==='peer')return;
- const session=d.sessions?.find(o=>o.id===$('session').value);
+ const session=onWindows()?null:d.sessions?.find(o=>o.id===$('session').value);
  const dedicated=privateCodex();
  const offer=dedicated&&find(chosenBee.id)?.codexInUse&&session?.queueable===true;
- $('codexSwitch').hidden=!offer;
- if(!offer)$('joinCodex').checked=false;
- const join=$('joinCodex').checked;
+ if($('codexSwitch')){
+  $('codexSwitch').hidden=!offer;
+  if(!offer)$('joinCodex').checked=false;
+ }
+ const join=$('joinCodex')?.checked;
  const owner=p==='codex'&&session?.status==='已打开'&&(!dedicated||join);
- if(dedicated){
+ if(dedicated&&!onWindows()){
   const picked=$('session').selectedOptions[0];
   if(picked)picked.text=(join?'接入原会话 · ':'当前专属会话 · ')+chosenBee.session.slice(0,10);
  }
@@ -93,6 +108,14 @@ function modelForm(){
  const help=$('providerHelp');
  if(textSource(p)){
   help.textContent=(d.detail||'请在个性化设置中启用来源。')+' 仅接收派工文字。';
+ }else if(onWindows()&&p==='gravity'){
+  help.textContent='官方 agy.exe 每次独立执行，可能保留任务记录。命令和 MCP 已禁用。'+
+    (id==='*'?'请填入 agy models 列出的模型 ID。':d.modelNote||'')+
+    (privateRoom()?'当前已开启临时协作，Antigravity 不参与。':'');
+ }else if(onWindows()&&p==='codex'){
+  const reset=chosenBee.provider==='codex'&&chosenBee.session&&!dedicated;
+  help.textContent=(reset?'保存后将启用新专属会话，不带入原会话历史。':'')+
+    (privateRoom()?'临时协作期间使用临时会话。':'专属会话由工作台管理，派工时可临时执行。')+'不会接管 Codex 桌面对话。';
  }else if(p==='cage'){
   const via=choice?.source;
   const feedback=id==='*'?'按完整模型 ID 启动，实际权限由 Cage 账号决定。':
@@ -113,7 +136,7 @@ function modelForm(){
 }
 function openCodexBinding(id){
  const b=find(id);
- if(!b?.codexInUse||S.busy||S.configuring)return;
+ if(onWindows()||!b?.codexInUse||S.busy||S.configuring)return;
  editor(id);
  if(!$('codexSwitch')?.hidden){
   $('joinCodex').checked=true;modelForm();roleForm();

@@ -1,38 +1,47 @@
 """User-selected providers. Discovery, subscriptions and project membership are independent."""
 import asyncio
+import sys
 from contextlib import suppress
 
 from common import atomic, check, clean
 from roster import normalize_sources, SOURCES, starter
 
-DESKTOP = ("codex", "gravity", "cage")
+WINDOWS = sys.platform == "win32"
+DESKTOP = ("codex", "gravity") if WINDOWS else ("codex", "gravity", "cage")
+
+
+def supported_sources(choices):
+    # A copied macOS configuration must never fall back to a local Claude binary.
+    return [p for p in choices if not WINDOWS or p != "cage"]
 
 
 class SourceSelection:
     @property
     def needs_setup(self):
-        return self.interactive and not self.preferences.get("sources")
+        return self.interactive and not self.selected_sources
 
     @property
     def selected_sources(self):
         if self.preferences.get("sources"):
-            return tuple(self.preferences["sources"])
+            return tuple(supported_sources(self.preferences["sources"]))
         if self.interactive:
             return ()
         # A programmatic host already chooses which adapters to supply.
-        return tuple(n for n in SOURCES if n in DESKTOP or self.preferences[n]["enabled"])
+        return tuple(n for n in SOURCES if n in DESKTOP or self.preferences.get(n, {}).get("enabled"))
 
     def source_enabled(self, name):
         if name == "cli":
-            return not self.needs_setup
+            return not WINDOWS and not self.needs_setup
         return name in self.selected_sources
 
     def selected_member(self, b):
         name = b["provider"]
+        if WINDOWS and name == "peer":
+            return False
         return self.source_enabled(b.get("client", "cli") if name == "peer" else name)
 
     async def update_relay(self):
-        if not self.interactive:
+        if not self.interactive or WINDOWS:
             return
         if not self.private_mode and any(self.source_enabled(p) for p in DESKTOP):
             if not self.relay.server:
@@ -112,6 +121,7 @@ class SourceSelection:
             self.no_work()
             check(not self.switching, "请等待工作间切换完成。")
             choices = normalize_sources(raw)
+            check(choices == supported_sources(choices), "Claude Cage 暂不支持 Windows，不会接入本机 Claude。")
             new = self.preferences | dict(sources=choices)
             for p in ("local","dsh"):
                 new[p] = new[p] | dict(enabled=p in choices)

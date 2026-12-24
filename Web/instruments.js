@@ -21,7 +21,7 @@ function setMetrics(mode='open',content=S.metricsContent||'all'){
  post('metricsBar',{mode,content});
 }
 function metricsDetail(key){
- ui.hidePanel=false;ui.right=barProviders.includes(key)?'quota':'usage';
+ ui.hidePanel=false;ui.right=barProviders.includes(key)||key==='dsh'?'quota':'usage';
  ui.allUsage=ui.right==='usage';
  header();rightPanel();
  const box=$('meters');
@@ -57,7 +57,7 @@ function tokenInstrument(){
  });
  const ring=slices.length?`conic-gradient(${slices.join(',')})`:'var(--line)';
  const label=count?compact(sum):'—';
- const hint=count?'累计 '+num(sum)+' Token，含已接入会话的历史。'+
+ const hint=count?'累计 '+num(sum)+(onWindows()?' Token。':' Token，含已接入会话的历史。')+
   parts.map(v=>v.name+' '+num(v.value)+' ('+percent(100*v.value/sum)+')').join(' · '):'尚无 Token 记录。查看成员用量';
  return btn('metricsDetail',`<span class="tokenRing" style="--ring:${ring}" aria-hidden="true">${ico('bars',16)}</span>
   <span class="tokenCopy"><small>累计 Token</small><b>${label}</b></span>`,'usage','instrument tokenInstrument',hint);
@@ -124,11 +124,61 @@ function quotaInstrument(p){
    <span class="limitGrid">${body}</span><span class="narrowLimit">${min}${brief}</span>`,
   p,'instrument quotaInstrument '+p+(wide?' wideLimits':''),hint);
 }
+// DeepSeek returns independent monetary balances. Preserve decimal strings,
+// including trailing zeroes and debt. Never derive money from token counts.
+function dshBalance(){
+ const active=providerKeys().includes('dsh'),raw=active&&S.providers.dsh?.balance;
+ const labels={missing:'未录入密钥',idle:'待查询',loading:'查询中',ready:'余额',error:'查询失败'};
+ const valid=typeof raw?.status==='string'&&Object.hasOwn(labels,raw.status);
+ const status=valid?raw.status:!active?'off':raw?'error':S.preferences?.credentials?.dsh?'idle':'missing';
+ const amount=v=>typeof v==='string'&&/^-?(0|[1-9]\d{0,11})(\.\d{2,12})?$/.test(v)?
+  (v.includes('.')?v:v+'.00'):'';
+ const stamp=ms=>Number.isSafeInteger(ms)&&ms>0&&ms<8.64e15?ms:0;
+ const items=[];
+ if(valid&&['loading','ready','error'].includes(status)&&Array.isArray(raw.items)&&raw.items.length<=2){
+  for(const row of raw.items){
+   const currency=row?.currency;
+   const total=amount(row?.total),granted=amount(row?.granted),toppedUp=amount(row?.toppedUp);
+   if(!['CNY','USD'].includes(currency)||items.some(i=>i.currency===currency)||!total||!granted||!toppedUp){
+    items.length=0;break;
+   }
+   items.push({currency,total,granted,toppedUp});
+  }
+ }
+ const sampledAt=stamp(raw?.sampledAt),expiresAt=stamp(raw?.expiresAt);
+ const expired=!!items.length&&(!sampledAt||!expiresAt||expiresAt<=Date.now());
+ const previous=!!items.length&&(status!=='ready'||expired);
+ const invalid=status==='ready'&&!items.length;
+ const insufficient=!!items.length&&raw.available===false;
+ const label=!active?'未启用':invalid?'金额无效':status!=='ready'?labels[status]:
+  expired?'已过期':insufficient?'余额不足':labels.ready;
+ const detail=!active?'启用并保存 dsh 后可查询余额。':invalid?'未收到有效金额，请重新查询。':
+  status==='missing'?'请在设置中录入 DeepSeek API Key。':
+  valid&&status==='error'&&typeof raw.detail==='string'?raw.detail.slice(0,180):'';
+ const time=items.length?(sampledAt?at(sampledAt,true):'时间未知'):'';
+ const tone=invalid||status==='error'||insufficient&&!previous?'balanceAlert':previous||status==='missing'?'balanceMuted':'';
+ return {items,label,detail,time,previous,expired,insufficient,tone,status,
+  canRefresh:active&&status!=='missing'&&status!=='loading'};
+}
+function balanceInstrument(){
+ const b=dshBalance();
+ const status=b.previous?'上次 · '+b.label:b.label;
+ const flag=b.previous?'上次<span class="balanceExtra"> · '+h(b.label)+'</span>':
+  b.insufficient?'<span class="balanceExtra">余额</span>不足':h(status);
+ const summary=b.items.map(r=>r.currency+' '+r.total+'　赠金 '+r.granted+'　充值 '+r.toppedUp).join('\n');
+ const hint=['dsh / DeepSeek Harness · '+status,summary,b.time&&'更新时间 '+b.time,b.detail,'点击查看余额详情'].filter(Boolean).join('\n');
+ const totals=b.items.map(r=>`<span class="balanceFigure"><small>${r.currency}</small><b class="clip">${r.total}</b></span>`).join('');
+ return btn('metricsDetail',`<span class="balanceHeading"><span class="limitName">${badge({provider:'dsh'},15)}dsh</span>
+   <small class="balanceFlag">${flag}</small></span>
+   ${totals?`<span class="balanceFigures">${totals}</span>`:''}`,
+   'dsh','instrument quotaInstrument dsh balanceInstrument '+b.tone,hint);
+}
 // Drop a stale sample at its own deadline. This never queries a provider.
 let expiresAt=0;
 function scheduleLimitExpiry(){
  const now=Date.now();
  const deadlines=Object.values(S.providers).flatMap(info=>[info.limitUntil,...validLimits(info).map(l=>l.reset*1000)])
+   .concat([S.providers.dsh?.balance?.expiresAt])
    .filter(ms=>Number.isFinite(ms)&&ms>now);
  const next=deadlines.length?Math.min(...deadlines):0;
  if(next===expiresAt)return;
@@ -145,6 +195,7 @@ let lastExpiredReport='';
 function recheckExpiredReport(send=post){
  if(!S.root||S.busy||document.hidden)return;
  const now=Date.now(),expired=barProviders.flatMap(key=>{
+  if(!supportedSource(key))return [];
   const d=S.providers[key];
   if(!d?.limitUntil||d.loading||d.refreshing||d.quotaLoading||!d.limits?.length)return [];
   return d.limitUntil<=now||!validLimits(d).length?[key+':'+d.limitUntil]:[];
@@ -184,6 +235,7 @@ window.addEventListener('focus',syncLimitViews);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncLimitViews()});
 function instruments(){
  scheduleLimitExpiry();
+ if($('prefBalance'))dom('prefBalance',balancePanel(true));
  const mode=S.metricsMode||'open',content=S.metricsContent||'all',bar=$('instruments');
  const collapsed=mode==='compact',visible=mode!=='hidden';
  dom('metricsSwitch',ico('bars',17));
@@ -194,13 +246,15 @@ function instruments(){
  bar.dataset.mode=mode;bar.dataset.content=content;
  const button=bar.contains(document.activeElement)?document.activeElement:null;
  const offset=bar.querySelector('.presenceMembers')?.scrollLeft||0;
- const measured=barProviders.filter(p=>providerKeys().includes(p));
+ const keys=providerKeys();
+ const measured=barProviders.filter(p=>keys.includes(p));
+ if(keys.includes('dsh')&&S.providers.dsh?.balance)measured.push('dsh');
  const quota=content!=='usage'&&measured.length>0,usage=content!=='quota'||!measured.length;
  const actions=`<span class="metricTools">${ib('discover','retry','刷新连接与额度','','barRefresh',15)}
   ${ib('metricsMode',collapsed?'chevron':'fold',collapsed?'展开顶部栏':'收起顶部栏',collapsed?'open':'compact','barFold',15)}
   ${ib('metricsMode','close','隐藏顶部栏，可在顶栏柱形图按钮中恢复','hidden','barClose',14)}</span>`;
  dom('instruments',`<div class="instrumentRow">${usage?tokenInstrument():''}
-   ${quota?`<div class="quotaGroup" data-count="${measured.length}">${measured.map(quotaInstrument).join('')}</div>`:''}
+   ${quota?`<div class="quotaGroup" data-count="${measured.length}">${measured.map(p=>p==='dsh'?balanceInstrument():quotaInstrument(p)).join('')}</div>`:''}
    ${usage?contextInstrument():''}${actions}</div>${collapsed?'':presenceStrip(usage)}`);
  const group=bar.querySelector('.presenceMembers');
  if(group&&offset&&group.scrollLeft!==offset)group.scrollLeft=offset;

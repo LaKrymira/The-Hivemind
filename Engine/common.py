@@ -9,13 +9,16 @@ import tempfile
 import time
 import unicodedata
 
+import winpaths
+
 
 ROLE = {"king": "Supervisor", "worker": "Worker", "review": "Reviewer", "liaison": "Liaison"}
 NAME_PREFIX = {"king": "Supervisor", "worker": "Bee", "review": "Reviewer", "liaison": "Liaison",
                "native": "Subagent"}
 PROVIDER = {"codex": "Codex", "gravity": "Antigravity", "cage": "Claude Cage", "local": "本地模型",
             "dsh": "DeepSeek Harness", "peer": "实时接入"}
-HOME = Path(os.environ.get("SWARM_STUDIO_HOME", "~/.local/share/swarm-studio")).expanduser()
+# POSIX: SWARM_STUDIO_HOME or ~/.local/share/swarm-studio. Windows: %LOCALAPPDATA%\The Hivemind.
+HOME = winpaths.default_home()
 
 
 def stamp():
@@ -33,10 +36,21 @@ def check(condition, reason):
 
 def workspace(value):
     check(isinstance(value, str) and os.path.isabs(value), "请先选择本机项目文件夹。")
+    if winpaths.WINDOWS:
+        # Only X:\ on a local drive letter. No UNC share, \\?\ or \\.\ device path.
+        check(winpaths.local_absolute(value), "请先选择本机磁盘上的项目文件夹。")
     directory = Path(value).resolve(strict=True)
     check(directory.is_dir(), "项目文件夹已移动或无法读取。")
     check(directory not in (Path("/"), Path.home()) and directory not in Path.home().parents,
           "请选取具体项目，不要共享整个磁盘或个人主目录。")
+    if winpaths.WINDOWS:
+        homes = [Path.home()]
+        try:
+            homes.append(Path.home().resolve())
+        except (OSError, RuntimeError):
+            pass
+        check(winpaths.project_root_ok(str(directory), *homes),
+              "请选取具体项目，不要共享整个磁盘、网络共享或个人主目录。")
     check(not HOME.resolve().is_relative_to(directory) and not directory.is_relative_to(HOME.resolve()),
           "请选择不包含 Swarm 本地数据的项目目录。")
     return str(directory)
@@ -80,6 +94,11 @@ def preset(mixed=False):
 
 def private_folder(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if winpaths.WINDOWS:
+        # No getuid/chmod semantics on Windows; refuse links, junctions and other reparse points.
+        check(not winpaths.is_link_like(directory) and directory.is_dir(),
+              "本机数据目录不能是链接或目录联接。")
+        return
     check(not directory.is_symlink() and directory.stat().st_uid == os.getuid(), "本机数据目录所有者异常。")
     if directory.stat().st_mode & 0o077:
         directory.chmod(0o700)
@@ -91,13 +110,18 @@ def digest(text):
 
 def atomic(path, data):
     private_folder(path.parent)
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False, encoding="utf8") as f:
-        try:
+    tmp = None
+    try:
+        # Windows cannot replace or unlink a file that is still open: close first.
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False, encoding="utf8",
+                                         newline="") as f:
+            tmp = Path(f.name)
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
             f.flush()
-            os.replace(f.name, path)
-        finally:
-            Path(f.name).unlink(missing_ok=True)
+        winpaths.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 class Store:

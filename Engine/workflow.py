@@ -476,6 +476,8 @@ class Workflow(Automatic):
                 self.release_when_idle(ident)
                 if b["provider"] == "gravity":
                     self.refresh_quota()
+                elif b["provider"] == "dsh":
+                    self.balance.after_turn()
             self.changed()
 
     async def _pipeline(self, run, text, rows):

@@ -13,6 +13,13 @@
  font-size:13px;color:var(--ink);font-weight:450;
  -webkit-font-smoothing:antialiased;
 }
+:root[data-platform="windows"]{
+ font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+ --mono:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace;
+}
+:root[data-platform="windows"] .modal pre{font-family:inherit}
+:root[data-platform="windows"] :is(code,.messageMarkdown pre,.modal pre.diff,#bookText,.prefInputMono){font-family:var(--mono)}
+:root[data-platform="windows"] select option{background:var(--bg);color:var(--ink)}
 :root[data-theme="dark"]{
  color-scheme:dark;--bg:#211f22;--inset:#29272a;--sub:#322f31;--line:#393638;--hair:#332f31;
  --ink:#f7f4ef;--faint:#a29da1;--muted:#bbb6b6;--soft:#6c6766;--tone:#ffd37c;

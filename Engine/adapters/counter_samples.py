@@ -26,18 +26,46 @@ def _when(value):
     return 0
 
 
+_OPEN = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+         | getattr(os, "O_BINARY", 0))
+_NAME_SURROGATE = 0x20000000  # Windows symlink/junction reparse tags; cloud placeholders lack it
+_WINDOWS = os.name == "nt"
+
+
+def _owned(info):
+    # Windows reports st_uid 0 and has no getuid(); the profile ACL is the boundary there.
+    return _WINDOWS or info.st_uid == os.getuid()
+
+
+def _read_at(fd, size, offset):
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        return pread(fd, size, offset)
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks = []
+    while size > 0:
+        chunk = os.read(fd, min(size, 65536))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
 def _tail(path):
     # Only the selected session can supply counters. Do not follow redirections,
     # read FIFOs, keep raw records, or infer totals from a partial file.
     if path.resolve() != path:
         raise ValueError
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    if (getattr(os.lstat(path), "st_reparse_tag", 0) or 0) & _NAME_SURROGATE:
+        raise ValueError  # Windows has no O_NOFOLLOW
+    fd = os.open(path, _OPEN)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or not _owned(info) or info.st_nlink != 1:
             raise ValueError
         start = max(0, info.st_size - _LIMIT)
-        data = os.pread(fd, info.st_size - start, start)
+        data = _read_at(fd, info.st_size - start, start)
         if start:
             data = data.partition(b"\n")[2]
         return data[:data.rfind(b"\n")+1].splitlines(), bool(start)

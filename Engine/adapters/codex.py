@@ -4,12 +4,18 @@ Owned threads use JSON-RPC notifications. Other clients keep their writer lock.
 Their messages use thread/queue/add with a unique clientUserMessageId. A kqueue
 subscription wakes a narrow, read-only history projection after SQLite commits.
 No directory watches, periodic reads, direct DB writes or automatic resubmission.
+
+Windows only starts or resumes workbench-owned threads. It never enumerates
+desktop sessions, subscribes to a desktop, forks, or queues on another writer.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 import json
 import math
 import os
@@ -19,12 +25,15 @@ import select
 import sqlite3
 import uuid
 
+from . import wincli, winjob
 from .file_events import file_event, relative_file
-from .status_watch import watch as _watch_status
-from .counter_samples import LastSample, codex_sample
+if not wincli.IS_WINDOWS:
+    from .status_watch import watch as _watch_status
+    from .counter_samples import LastSample, codex_sample
 
 _MAX_ANSWER = 96000
 _MAX_LINE = 16 * 1024 * 1024
+_WINDOWS_PRIVATE = "Windows 仅允许使用工作台自建的 Codex 专属会话，不能接入原客户端会话。"
 _ACTIVITY = {
     "commandExecution": "执行本地命令", "fileChange": "更新项目文件",
     "mcpToolCall": "调用工具", "dynamicToolCall": "调用工具",
@@ -132,6 +141,12 @@ def _id(value):
 
 
 def _workspace(path):
+    if wincli.IS_WINDOWS:
+        from common import workspace
+        try:
+            return workspace(path)
+        except (ValueError, OSError, RuntimeError):
+            raise CodexError("请选择可访问的本机项目目录") from None
     p = Path(path)
     if not p.is_absolute() or not p.is_dir():
         raise CodexError("请选择可访问的本机项目目录")
@@ -149,6 +164,25 @@ def _binary(workspace):
         if path.is_file() and os.access(path, os.X_OK) and not path.resolve().is_relative_to(workspace):
             return str(path)
     raise CodexError("未找到本机 Codex CLI，请先安装并登录")
+
+
+def _command(workspace):
+    """Program argv prefix. Windows: codex.exe or official node.exe + bin/codex.js, no shims."""
+    if wincli.IS_WINDOWS:
+        command = wincli.codex_command(workspace)
+        if not command:
+            raise CodexError("未找到本机 Codex CLI（codex.exe 或官方 npm @openai/codex 与 Node.js），请先安装并登录")
+        return command
+    return [_binary(workspace)]
+
+
+def _same_dir(value, workspace, *, resolve=True):
+    """POSIX keeps the original comparison. Windows ignores case and the \\\\?\\ prefix."""
+    if wincli.IS_WINDOWS:
+        return wincli.same_path(value, workspace)
+    if resolve:
+        return isinstance(value, str) and bool(value) and os.path.realpath(value) == workspace
+    return value == workspace
 
 
 def _rpc_error(method, error, tid=None):
@@ -184,11 +218,15 @@ class _RPC:
         if self.process:
             return
         try:
-            self.process = await asyncio.create_subprocess_exec(
-                _binary(self.workspace), "app-server", "--stdio",
+            windows = wincli.IS_WINDOWS
+            command = _command(self.workspace)
+            options = {"env": wincli.codex_env(self.workspace)} if windows else {}
+            self.process = await winjob.spawn(
+                *command, "app-server", "--stdio",
                 "--disable", "apps", "--disable", "plugins",
-                cwd="/", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, limit=_MAX_LINE)
+                cwd=wincli.neutral_cwd() if windows else "/",
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=_MAX_LINE, **options)
             self.reader = asyncio.create_task(self._read())
             info = await self.call("initialize", {
                 "clientInfo": {"name": "swarm_studio", "version": "1.0.0"},
@@ -260,25 +298,37 @@ class _RPC:
         self.closed = True
         if not self.process:
             return
-        self.process.stdin.close()
         try:
-            await asyncio.wait_for(self.process.wait(), 2)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                self.process.terminate()
+            self.process.stdin.close()
             try:
-                await asyncio.wait_for(self.process.wait(), 2)
+                await asyncio.wait_for(self.process.wait(), 1.5 if wincli.IS_WINDOWS else 2)
             except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    self.process.kill()
-                await self.process.wait()
+                if wincli.IS_WINDOWS:
+                    await winjob.stop(self.process)
+                else:
+                    with contextlib.suppress(ProcessLookupError):
+                        self.process.terminate()
+                    try:
+                        await asyncio.wait_for(self.process.wait(), 2)
+                    except TimeoutError:
+                        with contextlib.suppress(ProcessLookupError):
+                            self.process.kill()
+                        await self.process.wait()
+        finally:
+            winjob.release(self.process)
         if self.reader:
             await asyncio.gather(self.reader, return_exceptions=True)
         self.process = self.reader = None
 
 
 def _writer_busy(home, tid):
-    """True for a held lock, False for free, None when the probe is inconclusive."""
+    """True for a held lock, False for free, None when the probe is inconclusive.
+
+    Windows: always None. A probing byte-range lock could itself make the
+    owner's lock attempt fail, so thread/resume arbitrates instead.
+    """
+    if wincli.IS_WINDOWS or fcntl is None:
+        return None
     try:
         fd = os.open(home / "thread-writer-locks" / (_id(tid) + ".lock"),
                      os.O_RDONLY | os.O_NOFOLLOW)
@@ -299,21 +349,31 @@ def _writer_busy(home, tid):
 
 
 async def _threads(rpc, tid=None):
+    if wincli.IS_WINDOWS and not tid:
+        return []
     params = {"cwd": rpc.workspace, "useStateDbOnly": True, "currentAccountOnly": True,
               "sortKey": "updated_at", "limit": 80, "archived": False,
               "sourceKinds": ["appServer", "vscode", "cli", "exec"]}
     if tid:
         params["includedThreadIds"] = [_id(tid)]
+    if wincli.IS_WINDOWS:
+        # Only a previously verified Studio binding can reach this query.
+        params.update(sourceKinds=["appServer"], limit=1)
     rows = (await rpc.call("thread/list", params)).get("data", [])
-    matching = [r for r in rows if r.get("id") and r.get("cwd") and not r.get("archived") and
-                os.path.realpath(r["cwd"]) == rpc.workspace and
-                not r.get("parentThreadId") and (not tid or r["id"] == tid)]
+    matching = [r for r in rows if r.get("id") and (not tid or r["id"] == tid) and
+                r.get("cwd") and not r.get("archived") and
+                _same_dir(r["cwd"], rpc.workspace) and
+                not r.get("parentThreadId") and (not wincli.IS_WINDOWS or
+                (not r.get("attachedToThreadId") and not r.get("forkedFromId")
+                 and r.get("source", "appServer") == "appServer"))]
     if tid and not matching:
         raise CodexError("会话不属于当前账号和共享文件夹，或已归档")
     return matching
 
 
 def _session_row(rpc, row):
+    if wincli.IS_WINDOWS:
+        raise CodexError(_WINDOWS_PRIVATE)
     tid = _id(row["id"])
     busy = _writer_busy(rpc.home, tid)
     watchable = row.get("historyMode") == "paginated" and hasattr(select, "kqueue")
@@ -331,6 +391,8 @@ def _session_row(rpc, row):
 
 async def inspect_session(workspace: str, tid: str) -> dict:
     """Check one account-scoped project thread without acquiring a writer."""
+    if wincli.IS_WINDOWS:
+        raise CodexError(_WINDOWS_PRIVATE)
     tid = _id(tid)
     rpc = _RPC(_workspace(workspace))
     try:
@@ -346,6 +408,8 @@ async def watch_metrics(root, session, emit):
 
 async def watch_status(root, session, emit, *, counters=False):
     """Follow the last turn of a bound paginated thread without starting a CLI."""
+    if wincli.IS_WINDOWS:
+        raise CodexError(_WINDOWS_PRIVATE)
     root, tid = _workspace(root), _id(session)
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     if not home.is_absolute():
@@ -388,7 +452,10 @@ async def discover(workspace: str) -> dict:
         output["defaultModel"] = next((m["model"] for m in catalog.get("data", [])
                                       if m.get("isDefault") and m.get("model") and not m.get("hidden")), "")
         output["sessions"] = [_session_row(rpc, row) for row in threads]
-        output.update(available=True, detail="新会话支持即时追加。已打开的线程由原客户端按队列接收，沿用其模型和权限。")
+        output.update(available=True, detail=(
+            "Windows 使用工作台自建的 Codex 专属会话，支持即时追加和中止，不读取或接管其他客户端的会话。"
+            if wincli.IS_WINDOWS else
+            "新会话支持即时追加。已打开的线程由原客户端按队列接收，沿用其模型和权限。"))
     except CodexError as exc:
         output["detail"] = str(exc)
     finally:
@@ -751,9 +818,14 @@ class Adapter:
         if self.ephemeral and (bee.get("session", "") != "" or bee.get("attached", False) is not False):
             raise CodexError("临时 Codex 任务不能指定或接入已有会话。")
         self.session = _id(bee["session"]) if bee.get("session") else ""
+        if wincli.IS_WINDOWS and (
+                bee.get("attached", False) is not False or
+                (self.session and (bee.get("attached") is not False or
+                                   bee.get("windowsOwnedSession") != self.session))):
+            raise CodexError(_WINDOWS_PRIVATE)
         # Legacy direct adapters accepted a selected session without an
         # attached field. Never infer this grant from a recovery policy.
-        self._no_fork = self.ephemeral or bee.get("noFork") is True
+        self._no_fork = wincli.IS_WINDOWS or self.ephemeral or bee.get("noFork") is True
         legacy = not self._no_fork and "forkOnConflict" not in bee
         self._allow_external = bool(self.session and bee.get("attached", legacy) is True)
         self._fork_on_conflict = (not self._no_fork and bee.get("attached") is False
@@ -834,6 +906,8 @@ class Adapter:
             self.emit(data)
 
     def _subscribe(self, rpc, row):
+        if wincli.IS_WINDOWS:
+            raise CodexError(_WINDOWS_PRIVATE)
         if row.get("historyMode") != "paginated":
             raise CodexError("旧版 Codex 线程不支持实时订阅。请先关闭原线程，再从这里接续")
         if not self._watch or self._watch.closed:
@@ -843,6 +917,8 @@ class Adapter:
         self._remote(self._watch.remote_state)
 
     async def observe(self):
+        if wincli.IS_WINDOWS:
+            raise CodexError(_WINDOWS_PRIVATE)
         if self.ephemeral or not self.session:
             return
         try:
@@ -905,7 +981,7 @@ class Adapter:
             return
         if method == "thread/started":
             th = p.get("thread") or {}
-            if th.get("cwd") == self.workspace:
+            if _same_dir(th.get("cwd"), self.workspace, resolve=False):
                 self._child_event(th.get("id"), th.get("parentThreadId"), th.get("agentNickname"),
                                   "running", th.get("model"))
             return
@@ -1005,24 +1081,35 @@ class Adapter:
     def _validate_private(self, result):
         thread = result["thread"]
         tid = _id(thread["id"])
-        if (thread["id"] != tid or tid == self.session or
+        roots = result.get("runtimeWorkspaceRoots")
+        dedicated = wincli.IS_WINDOWS and not self.ephemeral
+        wrong_id = (self.session and tid != self.session) if dedicated else tid == self.session
+        if (thread["id"] != tid or wrong_id or
                 thread.get("parentThreadId") or thread.get("attachedToThreadId") or
                 thread.get("status", {}).get("type") != "idle" or
                 thread.get("canAcceptDirectInput") is not True or
-                thread.get("cwd") != self.workspace or result.get("cwd") != self.workspace or
-                result.get("runtimeWorkspaceRoots") != [self.workspace]):
+                not _same_dir(thread.get("cwd"), self.workspace, resolve=False) or
+                not _same_dir(result.get("cwd"), self.workspace, resolve=False) or
+                not isinstance(roots, list) or len(roots) != 1 or
+                not _same_dir(roots[0], self.workspace, resolve=False)):
             raise CodexError("会话来源、项目目录或写入权与请求不符")
         if self.ephemeral:
             if thread.get("ephemeral") is not True or thread.get("path") is not None or thread.get("forkedFromId"):
                 raise CodexError("Codex 未确认临时会话")
+        elif dedicated:
+            if thread.get("ephemeral") or thread.get("forkedFromId") or thread.get("source", "appServer") != "appServer":
+                raise CodexError(_WINDOWS_PRIVATE)
         elif thread.get("ephemeral") or thread.get("forkedFromId") != self.session:
             raise CodexError("分支来源与请求不符")
         if self.model and (result.get("model") != self.model or thread.get("model") != self.model):
             raise CodexError("会话未采用指定模型")
         sandbox = result["sandbox"]
+        writable = sandbox.get("writableRoots")
+        writable_ok = writable == [] or (isinstance(writable, list) and len(writable) == 1 and
+                                         _same_dir(writable[0], self.workspace, resolve=False))
         if (result.get("approvalPolicy") != "never" or sandbox.get("networkAccess") is not False or
                 sandbox.get("type") != ("workspaceWrite" if self.write else "readOnly") or
-                (self.write and (sandbox.get("writableRoots") not in ([], [self.workspace]) or
+                (self.write and (not writable_ok or
                                  sandbox.get("excludeTmpdirEnvVar") is not True or
                                  sandbox.get("excludeSlashTmp") is not True))):
             raise CodexError("会话沙箱或联网权限与请求不符")
@@ -1059,6 +1146,8 @@ class Adapter:
                   "runtimeWorkspaceRoots": [self.workspace]}
         if self.model:
             params["model"] = self.model
+        if wincli.IS_WINDOWS and self.write:
+            params["config"] = self._private_config()
         forked = False
         if self.ephemeral:
             # The ID exists only in this CLI process. Never resume it, return
@@ -1077,7 +1166,9 @@ class Adapter:
         elif self.session:
             row = (await _threads(self.rpc, self.session))[0]
             busy = _writer_busy(self.rpc.home, self.session)
-            if busy is None:
+            # Windows has no non-intrusive probe: thread/resume is the arbiter,
+            # and its exact "active writer" refusal is handled below.
+            if busy is None and not wincli.IS_WINDOWS:
                 raise CodexError("无法确认 Codex 写入状态，请检查本机权限。未发送消息")
             try:
                 # A busy probe alone is not proof. Let resume arbitrate the
@@ -1088,6 +1179,9 @@ class Adapter:
                     **params, "threadId": self.session, "excludeTurns": True,
                 })
             except _OwnedElsewhere:
+                if wincli.IS_WINDOWS:
+                    raise CodexError("此专属会话正在其他 Codex 窗口使用，未创建分支或提交消息。"
+                                     "请先关闭占用该会话的窗口，或在工作台新建会话。") from None
                 if self._fork_on_conflict:
                     try:
                         result = await self._fork(params)
@@ -1111,18 +1205,33 @@ class Adapter:
                     return
         else:
             result = await self.rpc.call("thread/start", {**params, "historyMode": "paginated"})
+        if wincli.IS_WINDOWS and not self.ephemeral:
+            try:
+                self._validate_private(result)
+            except (KeyError, TypeError, AttributeError):
+                raise CodexError("Codex 未确认专属会话的项目或权限，未发送消息。") from None
         thread = result.get("thread") or {}
         tid = _id(thread.get("id"))
         if (self.session and not forked and tid != self.session) or thread.get("canAcceptDirectInput") is False:
             raise CodexError("Codex 未允许加入所选会话")
-        if os.path.realpath(thread.get("cwd") or "/") != self.workspace:
+        if not _same_dir(thread.get("cwd") or "/", self.workspace):
             raise CodexError("Codex 未使用指定的共享目录")
         if result.get("sandbox", {}).get("type") != ("workspaceWrite" if self.write else "readOnly"):
             raise CodexError("Codex 未采用要求的沙箱，已停止发送")
+        if wincli.IS_WINDOWS and not self.ephemeral:
+            # Studio must accept the binding before a later run can reuse it.
+            # A rejected writer must not stay live after this failed turn.
+            try:
+                self.emit({"type": "session", "id": tid})
+            except BaseException:
+                self.rpc.disconnected = None
+                await self.rpc.close()
+                self.rpc = _RPC(self.workspace, self._event, self._disconnected)
+                raise
         self.session, self._owned = tid, True
         self._active_model = _public(result.get("model") or thread.get("model"), 100)
         self._unwatch()
-        if not forked and not self.ephemeral:
+        if not wincli.IS_WINDOWS and not forked and not self.ephemeral:
             self.emit({"type": "session", "id": tid})
 
     async def _submit(self, prompt, context=None):
@@ -1147,6 +1256,8 @@ class Adapter:
                 if not self._turn:
                     raise CodexError("Codex 未返回回合编号，请检查原会话")
         else:
+            if wincli.IS_WINDOWS:
+                raise CodexError(_WINDOWS_PRIVATE)
             response = await self.rpc.call("thread/queue/add", params)
             submission = response.get("queuedSubmission") or {}
             if submission.get("clientUserMessageId") != self._client or not submission.get("id"):

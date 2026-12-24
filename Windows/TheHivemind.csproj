@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Hivemind</RootNamespace>
+    <AssemblyName>The Hivemind</AssemblyName>
+    <Product>The Hivemind</Product>
+    <Version>1.5.1-win.1</Version>
+    <ApplicationIcon>../build/windows/assets/Hivemind.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationDefaultFont>Segoe UI, 10pt</ApplicationDefaultFont>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en;zh-Hans</SatelliteResourceLanguages>
+    <DefineConstants Condition="'$(HiveIntegration)' == 'true'">$(DefineConstants);HIVE_TESTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" GeneratePathProperty="true" />
+    <Content Include="../build/windows/assets/index.html" Link="Web/index.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Engine/*.py" Link="Engine/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <HiveAdapter Include="__init__;codex;dsh;file_events;gravity_quota;gravity_windows;local;wincli;winjob" />
+    <Content Include="@(HiveAdapter->'../Engine/adapters/%(Identity).py')" Link="Engine/adapters/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Engine/Handbook/*.md" Link="Engine/Handbook/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)/LICENSE.txt" Link="Licenses/WebView2-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)/NOTICE.txt" Link="Licenses/WebView2-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../Tests/Windows/NativeCheck.cs" Link="NativeCheck.cs" Condition="'$(HiveIntegration)' == 'true'" />
+  </ItemGroup>
+  <!-- The WebView2 package also injects its WPF assembly. A WinForms-only
+       host needs only Core and WinForms. Drop WPF before WindowsBase resolution. -->
+  <Target Name="UseWinFormsWebViewOnly" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference->WithMetadataValue('Filename','Microsoft.Web.WebView2.Wpf'))" />
+    </ItemGroup>
+  </Target>
+</Project>

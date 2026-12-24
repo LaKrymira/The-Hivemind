@@ -1,6 +1,23 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const dom = (id, html) => { const node=$(id); if(node._markup!==html){node.innerHTML=html;node._markup=html;} };
+// Only the native host opts into Windows. Both hosts load the same offline bundle.
+const onWindows=()=>window.__HIVEMIND_WINDOWS__===true;
+const commandKey=e=>onWindows()?e.ctrlKey&&!e.altKey&&!e.metaKey:e.metaKey||e.ctrlKey;
+const fileManager=()=>onWindows()?'文件资源管理器':'访达';
+const quotaShortcut=()=>onWindows()?'Ctrl+Shift+U':'⌘⇧U';
+const supportedSource=p=>!onWindows()||['codex','gravity','dsh','local'].includes(p);
+function platformLabels(){
+ if(!onWindows()||document.documentElement.dataset.platform==='windows')return;
+ document.documentElement.dataset.platform='windows';
+ $('folder').title='打开工作间 · Ctrl+O';
+ $('preferences').title='个性化设置 · Ctrl+,';
+ $('quotaFloat').title='显示或隐藏额度悬浮窗 · '+quotaShortcut();
+ $('add').title='添加蜜蜂 · 也可双击画布空白处或按 Ctrl+N';
+ $('kbd').textContent='Ctrl+Enter 发送';
+ $('send').title='发送 · Ctrl+Enter';
+ $('view').setAttribute('aria-label','蜂群画布。双击空白处添加蜜蜂，拖动蜜蜂调整位置，拖动空白处平移，按住 Ctrl 滚动鼠标滚轮缩放。');
+}
 const h = text => String(text ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles = {king:"Supervisor", worker:"Worker", review:"Reviewer", liaison:"Liaison"};
 const prefixes={king:'Supervisor',worker:'Bee',review:'Reviewer',liaison:'Liaison'};
@@ -14,7 +31,7 @@ const stages = {king:"规划分工",worker:"并行执行",review:"审查验收",
                 plan:"拆解目标",work:"执行分工",wrap:"汇总交付"};
 const aliases={codex:"Codex",cage:"Claude Cage",gravity:"Antigravity",local:"本地模型",dsh:"DeepSeek Harness",peer:"外部接入"};
 const textSource=p=>p==='local'||p==='dsh';
-const providerKeys=()=>S.preferences?.sources||['codex','gravity','cage',...['local','dsh'].filter(p=>S.preferences?.[p]?.enabled)];
+const providerKeys=()=>(S.preferences?.sources||['codex','gravity','cage',...['local','dsh'].filter(p=>S.preferences?.[p]?.enabled)]).filter(supportedSource);
 const supervised=()=>S.preferences?.supervisorOnly!==false;
 const privateRoom=()=>S.preferences?.privateMode===true;
 const supervisor=()=>S.bees.find(b=>b.role==='king');
@@ -35,7 +52,11 @@ const percent = x=> x==null?'—': x.toLocaleString('en-US',{maximumFractionDigi
 const leftPercent = used=>used>0&&used<.05?'&gt;99.9%':used>99.95&&used<100?'&lt;0.1%':percent(100-used);
 const num = n=>Number.isFinite(n)?n.toLocaleString('en-US'):'—';
 const compact=n=>n==null?'—':n>=1e6?(n/1e6).toFixed(2)+'M':n>=1000?(n/1000).toFixed(1)+'k':num(n);
-const pathName=s=>s.split('/').pop();
+function pathName(s){
+ if(!onWindows())return s.split('/').pop();
+ if(/^[a-z]:[\\/]$/i.test(s))return s;
+ return s.split(/[\\/]/).filter(Boolean).pop()||s;
+}
 const dot=(s='')=>`<i class="dot ${s}"></i>`;
 const chip=(text,cls='')=>`<span class="chip ${cls}">${h(text)}</span>`;
 const connectionLabel=info=>info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
@@ -154,18 +175,19 @@ function refreshDetailActivity(){
 }
 const roleTag=b=>`<span class="role ${b.role}">${h(roles[b.role])}</span>`;
 function header(){
- const ps=Object.values(S.providers);
+ platformLabels();
+ const ps=onWindows()?providerKeys().map(p=>S.providers[p]).filter(Boolean):Object.values(S.providers);
  const ready=ps.filter(p=>p.available).length;
  const checking=ps.some(p=>p.loading);
  dom('folder',ico('folder',18)+`<span class="clip">${h(S.root?pathName(S.root):'选择工作间')}</span>`+ico('chevron',14));
- $('folder').title=S.root||'打开文件夹 · ⌘O';
+ $('folder').title=onWindows()?(S.root||'打开文件夹')+' · Ctrl+O':S.root||'打开文件夹 · ⌘O';
  dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?ready+' / '+providerKeys().length+' 已就绪':'选择 Agent')}</span>${ico('sliders',16)}`);
- $('links').title='派工通道 · '+desktopState().hint;
+ $('links').title=onWindows()?'连接 Agent · 选择来源并检查运行状态':'派工通道 · '+desktopState().hint;
  dom('pin',ico('pin',17));
  $('pin').classList.toggle('on',!!S.pinned);
  dom('preferences',ico('gear',17));
  $('preferences').classList.toggle('on',privateRoom());
- $('preferences').title='个性化设置 · ⌘,'+(privateRoom()?' · 临时协作已开启':'');
+ $('preferences').title='个性化设置 · '+(onWindows()?'Ctrl+,':'⌘,')+(privateRoom()?' · 临时协作已开启':'');
  dom('theme',ico(S.theme==='system'?'contrast':S.theme==='dark'?'moon':'sun',17));
  dom('quotaFloat',ico('float',17)+'<span>额度悬浮窗</span>');
  $('quotaFloat').classList.toggle('on',!!S.quotaVisible);
@@ -196,10 +218,13 @@ function header(){
  dom('switch',btn('mode',ico('graph',15)+'画布','graph',ui.mode==='graph'?'active':'')+btn('mode',ico('list',15)+'成员','members',ui.mode==='members'?'active':''));
  for(const id of ['view','zoom','arrange'])$(id).hidden=ui.mode!=='graph';
  $('members').hidden=ui.mode==='graph';
+ const boardHint=onWindows()?
+  (S.root?'双击空白处添加 · Ctrl+滚轮缩放':'按 Ctrl+O 选择项目文件夹'):
+  (S.root?'双击空白处添加 · 拖动蜜蜂调整位置':'选择或拖入项目文件夹');
  dom('pipelineControls',S.busy?
   (live?btn('run',`<b>${flow.done}/${flow.total}</b><span class="stageText">${h(S.paused?'已暂停':stages[flow.stage]||'派工中')}</span><span class="barMeter"><i style="width:${100*flow.done/flow.total}%"></i></span>`,flow.id,'progress','查看任务和文件进度')+btn('pause',ico(S.paused?'start':'pause',14)+(S.paused?'继续':'暂停'),'','soft'):'')+
   btn('stop',ico('stop',14)+(S.stopping?'停止中':'停止'),'','soft warning','停止派工和本机等待',S.stopping)
-  :(ui.mode==='graph'?`<span class="boardHint">${S.root?'双击空白处添加 · 拖动蜜蜂调整位置':'选择或拖入项目文件夹'}</span>`:''));
+  :(ui.mode==='graph'?`<span class="boardHint">${boardHint}</span>`:''));
 }
 function branchRows(root,forGraph=false){
  let result=[],visited=new Set();
@@ -239,7 +264,7 @@ function headerFeed(){
  const latest=transfers.at(-1)?.run;
  const playback=ui.feed==='flow'&&latest&&!S.busy&&!ui.selected&&!flights.replay?
    btn('playRun',ico('start',13)+'<span>回放本次</span>',latest,'mini playLatest','按发生顺序回放最近一次流水线'):'';
- dom('feedInfo', playback+(ui.selected?btn('unselect',`<span class="clip">${h(title(ui.selected))}</span>`+ico('close',12),'','clearFilter','取消成员筛选'):'')+(ui.feed==='files'&&S.root?ib('reveal','folder','在访达中打开'):'')+ib('fold',ui.folded?'fold':'chevron',ui.folded?'展开':'收起'));
+ dom('feedInfo', playback+(ui.selected?btn('unselect',`<span class="clip">${h(title(ui.selected))}</span>`+ico('close',12),'','clearFilter','取消成员筛选'):'')+(ui.feed==='files'&&S.root?ib('reveal','folder','在'+fileManager()+'中打开'):'')+ib('fold',ui.folded?'fold':'chevron',ui.folded?'展开':'收起'));
  $('layout').classList.toggle('folded',ui.folded);
  if(ui.folded)return;
  let rows='';

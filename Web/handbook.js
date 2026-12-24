@@ -40,7 +40,7 @@ function showBook(packet){
  const guide=packet.id==='models',owner=find(packet.id);
  const extra=owner?.role==='king'?btn('openBook',ico('layers',14)+'模型分工指南','models','soft'):'';
  const bar=`<div class="bookBar">${ico('book',16)}<span class="clip" title="${h(packet.filename)}">${h(packet.filename)}</span>
-  <span class="spacer"></span>${btn('revealBook',ico('folder',14)+'访达','','mini','在访达中显示 Markdown 文件')}</div>`;
+  <span class="spacer"></span>${btn('revealBook',ico('folder',14)+fileManager(),'','mini','在'+fileManager()+'中显示 Markdown 文件')}</div>`;
  const caption=guide?'自动派工的负责人和 Supervisor 规划时会参考这份指南。':'每次接到任务时会收到这份职责说明。身份与权限请在成员设置中修改。';
  const draft=bookDrafts.get(packet.id);
  modal('book',guide?'模型分工指南':title(packet.id)+' · 岗位说明',bar+

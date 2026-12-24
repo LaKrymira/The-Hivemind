@@ -6,6 +6,7 @@ import stat
 import tempfile
 
 from common import ROLE, PROVIDER, check, clean, digest, private_folder
+import winpaths
 
 TEMPLATES = Path(__file__).with_name("Handbook")
 BOUNDARY = "<!-- The Hivemind · 上方身份由成员设置更新，以下职责可编辑 -->\n"
@@ -70,14 +71,15 @@ def profile_header(b, bees):
 
 def _read(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # POSIX: O_NOFOLLOW. Windows: lstat + same-file check, rejecting reparse points.
+        fd = winpaths.open_regular(path)
     except FileNotFoundError:
         return None
     except OSError:
         raise ValueError("无法读取岗位文件，请检查文件权限和链接。") from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
-        check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+        check(stat.S_ISREG(info.st_mode) and winpaths.owner_ok(info) and info.st_nlink == 1,
               "岗位文件需要是当前用户的独立文本文件。")
         raw = stream.read(32_769)
     check(len(raw) <= 32_768, "岗位文件太大。")
@@ -88,19 +90,25 @@ def _read(path):
 
 
 def _replace(path, raw, expected):
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
+    tmp = None
+    try:
+        # newline="": write "\n" verbatim, so Windows never turns "\r\n" into "\r\r\n".
+        # Close before replace/unlink, which Windows refuses on an open file.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", newline="", dir=path.parent,
+                                         delete=False) as stream:
+            tmp = Path(stream.name)
             stream.write(raw)
             stream.flush()
-            check(_read(path) == expected, "文件刚刚被修改，请重新打开。")
-            os.replace(tmp, path)
-        finally:
+        check(_read(path) == expected, "文件刚刚被修改，请重新打开。")
+        winpaths.replace(tmp, path)
+    finally:
+        if tmp is not None:
             tmp.unlink(missing_ok=True)
 
 
 def _body(text, limit):
     check(isinstance(text, str) and text.strip() and "\x00" not in text, "Markdown 不能为空或含空字符。")
+    text = text.replace("\r\n", "\n")  # Editors on Windows submit CRLF; files are stored with LF.
     check(BOUNDARY.strip() not in text and len(text.strip()) <= limit, f"Markdown 正文限 {limit} 字。")
     return text.strip()
 
@@ -139,7 +147,8 @@ class Books:
         if b and before and before["id"] == b["id"] and before["name"] != b["name"]:
             prior = self.path(root, before)
             if prior != path and original is None and _read(prior) is not None:
-                check(not path.exists() and not path.is_symlink(), "名称已存在，岗位文件未改名。")
+                check(not path.exists() and not path.is_symlink() and not winpaths.is_link_like(path),
+                      "名称已存在，岗位文件未改名。")
                 prior.rename(path)
                 original = _read(path)
         if original is None:

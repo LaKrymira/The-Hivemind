@@ -357,8 +357,8 @@ function positionGraph(){
  $('graph').style.transform=`translate3d(${ui.ox}px,${ui.oy}px,0) scale(${f})`;
  const pattern=document.querySelector('.pattern');
  pattern.style.backgroundPosition=`${ui.ox%22}px ${ui.oy%22}px`;
- dom('zoom',ib('zoomOut','minus','缩小')+btn('resetZoom',Math.round(f*100)+'%','','scale','原始大小')+ib('zoomIn','plus','放大')+'<div class="vr"></div>'+ib('fit','expand','适应画布'));
- dom('arrange',ib('arrange','grid','自动排列并适应画布')+(board.history.length?ib('undo','undo','撤销上一次移动或排列'):''));
+ dom('zoom',ib('zoomOut','minus',onWindows()?'缩小画布 · Ctrl+-':'缩小')+btn('resetZoom',Math.round(f*100)+'%','','scale',onWindows()?'原始大小 · Ctrl+0':'原始大小')+ib('zoomIn','plus',onWindows()?'放大画布 · Ctrl++':'放大')+'<div class="vr"></div>'+ib('fit','expand','适应画布'));
+ dom('arrange',ib('arrange','grid','自动排列并适应画布')+(board.history.length?ib('undo','undo',onWindows()?'撤销上一次移动或排列 · Ctrl+Z':'撤销上一次移动或排列'):''));
 }
 function revealNode(n){
  const rect=$('view').getBoundingClientRect(),x=n.x*ui.factor+ui.ox,y=n.y*ui.factor+ui.oy;
@@ -437,12 +437,14 @@ function keyboardMove(e){
 }
 function bindCanvas(){
  const v=$('view');
+ v.addEventListener('mousedown',e=>{if(onWindows()&&e.button===1)e.preventDefault()});
  v.addEventListener('pointerdown',e=>{
-  if(board.gesture||ui.dialog||e.button!==0)return;
-  const station=e.target.closest('[data-node]');
+  const pan=onWindows()&&e.button===1;
+  if(board.gesture||ui.dialog||e.button!==0&&!pan)return;
+  const station=pan?null:e.target.closest('[data-node]');
   if(station&&!e.target.closest('[data-move]'))return;
   const key=station?.dataset.node||'',node=board.nodes.get(key);
-  if(e.target.closest('button')&&!key)return;
+  if(!pan&&e.target.closest('button')&&!key)return;
   board.gesture={key,pointer:e.pointerId,initial:node?[node.x,node.y]:null,moved:false,
    startClientX:e.clientX,startClientY:e.clientY,startX:ui.x,startY:ui.y,scale:ui.factor,
    camera:{x:ui.x,y:ui.y,scale:ui.scale,fit:ui.fit}};
@@ -460,6 +462,16 @@ function bindCanvas(){
  v.addEventListener('wheel',e=>{
   e.preventDefault();
   if(board.gesture)return;
+  if(onWindows()){
+   // Normalize wheel units and limit one mouse notch to one zoom-button step.
+   const unit=e.deltaMode===1?16:e.deltaMode===2?v.clientHeight:1;
+   const dx=e.deltaX*unit,dy=e.deltaY*unit;
+   if(commandKey(e))return zoomAt(e,Math.pow(1.16,clamp(-dy/100,-1,1)));
+   manualCamera();
+   if(e.shiftKey&&!dx)ui.x-=dy;
+   else{ui.x-=dx;ui.y-=dy}
+   positionGraph();return;
+  }
   if(e.ctrlKey||e.metaKey)return zoomAt(e,Math.exp(-e.deltaY*.007));
   manualCamera();ui.x-=e.deltaX;ui.y-=e.deltaY;positionGraph();
  },{passive:false});

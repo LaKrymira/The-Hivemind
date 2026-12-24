@@ -7,6 +7,42 @@ struct QuotaReport: Equatable {
         let remaining: Double
         let reset: Date?
     }
+    struct Amount: Equatable {
+        let currency, total, granted, toppedUp: String
+
+        init?(_ item: [String:Any]) {
+            // The service supplies decimal strings. Never round through a Double
+            // or combine balances across currencies.
+            func money(_ key: String) -> String? {
+                guard let text = item[key] as? String, text.utf8.count <= 26,
+                      text.range(of: #"\A-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{2,12})?\z"#,
+                                 options: .regularExpression) != nil else { return nil }
+                return text.contains(".") ? text : text + ".00"
+            }
+            guard let currency = item["currency"] as? String, ["CNY","USD"].contains(currency),
+                  let total = money("total"), let granted = money("granted"),
+                  let toppedUp = money("toppedUp") else { return nil }
+            self.currency = currency
+            self.total = total
+            self.granted = granted
+            self.toppedUp = toppedUp
+        }
+    }
+    struct Balance: Equatable {
+        enum Status: String { case missing, idle, loading, ready, error }
+        let status: Status
+        let available: Bool?
+        let items: [Amount]
+
+        init(_ data: [String:Any]) {
+            status = Status(rawValue: data["status"] as? String ?? "") ?? .idle
+            if let flag = data["available"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() {
+                available = flag.boolValue
+            } else { available = nil }
+            items = status == .missing || status == .idle ? [] :
+                (data["items"] as? [[String:Any]] ?? []).compactMap(Amount.init)
+        }
+    }
     struct Source: Equatable {
         let id, title: String
         let online, loading: Bool
@@ -14,6 +50,14 @@ struct QuotaReport: Equatable {
         let detail: String
         var limits: [Limit]
         var stale = false
+        var balance: Balance?
+
+        var previousBalance: Bool { stale || balance?.status != .ready }
+        var lowBalance: Bool { !previousBalance && balance?.available == false }
+        var balanceExpiry: Date? {
+            guard !previousBalance, balance?.items.isEmpty == false else { return nil }
+            return expires
+        }
     }
     struct Context: Equatable {
         let name: String
@@ -43,10 +87,18 @@ struct QuotaReport: Equatable {
         project = packet["root"] as? String ?? ""
         let providers = packet["providers"] as? [String:[String:Any]] ?? [:]
         let prefs = packet["preferences"] as? [String:Any]
-        let enabled = prefs?["sources"] as? [String] ?? ["codex","gravity","cage"]
+        let enabled = prefs?["sources"] as? [String] ?? (["codex","gravity","cage"] + (providers["dsh"] == nil ? [] : ["dsh"]))
         for (id, title) in [("codex","Codex"),("gravity","Antigravity"),("cage","Claude Cage"),
                             ("dsh","DeepSeek Harness"),("local","本地模型")] where enabled.contains(id) {
             let p = providers[id] ?? [:]
+            if id == "dsh" {
+                let data = p["balance"] as? [String:Any] ?? [:]
+                let balance = Balance(data)
+                sources.append(Source(id:id, title:title, online:p["available"] as? Bool == true,
+                    loading:balance.status == .loading, sampled:date(data["sampledAt"]), expires:date(data["expiresAt"]),
+                    detail:data["detail"] as? String ?? "", limits:[], balance:balance))
+                continue
+            }
             let rows = (p["limits"] as? [[String:Any]] ?? []).compactMap { item -> Limit? in
                 guard let used = value(item["percent"]), used <= 100 else { return nil }
                 let name = item["name"] as? String ?? ""
@@ -81,6 +133,10 @@ struct QuotaReport: Equatable {
         for i in sources.indices {
             let s = sources[i]
             let valid = (s.expires ?? .distantFuture) > now
+            if let balance = s.balance {
+                result.sources[i].stale = !valid && !balance.items.isEmpty
+                continue
+            }
             let remaining = valid ? s.limits.filter { ($0.reset ?? .distantFuture) > now } : []
             result.sources[i].limits = remaining
             result.sources[i].stale = remaining.isEmpty && !s.limits.isEmpty
@@ -88,14 +144,19 @@ struct QuotaReport: Equatable {
         return result
     }
     var nextExpiry: Date? {
-        sources.filter { !$0.limits.isEmpty }.flatMap { s in
-            ([s.expires] + s.limits.map(\.reset)).compactMap { $0 }
+        sources.flatMap { s -> [Date] in
+            if let expiry = s.balanceExpiry { return [expiry] }
+            return s.limits.isEmpty ? [] : ([s.expires] + s.limits.map(\.reset)).compactMap { $0 }
         }.min()
     }
-    var canRefresh: Bool { !project.isEmpty && !sources.contains(where: \.loading) }
+    var canRefresh: Bool {
+        if project.isEmpty { return sources.contains { $0.balance != nil && !$0.loading } }
+        return !sources.contains(where: \.loading)
+    }
     func lastExpiry(at now: Date) -> Date? {
-        sources.flatMap { s in
-            s.limits.map { min($0.reset ?? .distantFuture, s.expires ?? .distantFuture) }
+        sources.flatMap { s -> [Date] in
+            if let expiry = s.balanceExpiry { return [expiry] }
+            return s.limits.map { min($0.reset ?? .distantFuture, s.expires ?? .distantFuture) }
         }.filter { $0 <= now }.max()
     }
 }
@@ -179,7 +240,8 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         let p = panel ?? makePanel()
         let bounds = (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame
         let saved = UserDefaults.standard.string(forKey:frameKey).map(NSRectFromString)
-        let height = CGFloat(min(578, max(318, 222 + 35 * latest.valid(at: Date()).sources.flatMap(\.limits).count)))
+        let lines = latest.valid(at: Date()).sources.reduce(0) { $0 + $1.limits.count + ($1.balance?.items.count ?? 0) }
+        let height = CGFloat(min(578, max(318, 222 + 35 * lines)))
         let r = saved ?? NSRect(x:min(main.frame.maxX,bounds.maxX)-360, y:min(main.frame.maxY,bounds.maxY)-height-80,
                                 width:332, height:height)
         let preferred = NSScreen.screens.first { $0.visibleFrame.contains(NSPoint(x:r.midX,y:r.midY)) }
