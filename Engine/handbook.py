@@ -1,0 +1,185 @@
+"""Per-member, local Markdown. Read only on enrollment, edits and task boundaries."""
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+
+from common import ROLE, PROVIDER, check, clean, digest, private_folder
+
+TEMPLATES = Path(__file__).with_name("Handbook")
+BOUNDARY = "<!-- The Hivemind · 上方身份由成员设置更新，以下职责可编辑 -->\n"
+ROLE_LIMIT, GUIDE_LIMIT = 2400, 4200
+# Recognize only verbatim stock text. Existing files and custom notes stay on disk.
+PREVIOUS_DEFAULTS = {
+    "king": (429, "cfe1b35f936c8746b5e82c3a430cdbf45181d3fd4d7d02b0bb1e1ce0366ed21e"),
+    "liaison": (424, "a608d109a3969be5dd8218d35871a2a7644f090e71c2948609d6d86a35907403"),
+    "Models": (2273, "c7a487a328bad76e9c98b2e836033bd80d4257dddb187ab21e61b2c352595f1d")
+}
+
+
+def current_text(body, name, defaults):
+    length, expected = PREVIOUS_DEFAULTS.get(name, (0,""))
+    if length and digest(body[:length]) == expected:
+        return defaults[name] + body[length:]
+    return body
+
+
+def plain(value, limit=140):
+    return clean(" ".join(str(value or "").split()), limit)
+
+
+def model_hint(b, providers):
+    """Never infer a fixed version from a rolling alias or an old usage event."""
+    engine = b["provider"]
+    data = providers.get(engine, {})
+    choice = b.get("model", "")
+    if b.get("attached") and b.get("session") and engine in ("codex", "gravity"):
+        bound = next((s for s in data.get("sessions", ()) if s["id"] == b["session"]), {})
+        chosen = "原会话" + (" " + plain(bound["model"]) if bound.get("model") else "")
+    else:
+        chosen = choice or ("设置默认" if engine in ("dsh","local") else "账号默认")
+        selected = next((m for m in data.get("models", ()) if m.get("id") == choice), {})
+        resolved = selected.get("resolved") or (data.get("defaultModel") if not choice else "")
+        if resolved and resolved != choice:
+            chosen += "（当前 " + plain(resolved) + "）"
+    latest = b.get("usage", {}).get("model")
+    if latest and latest not in chosen:
+        chosen += "，上次上报 " + plain(latest)
+    return PROVIDER[engine] + " · " + plain(chosen, 200)
+
+
+def profile_header(b, bees):
+    boss = next((p["name"] for p in bees if p["id"] == b.get("parent")), "")
+    if b["role"] == "king":
+        reporting = "向用户汇报"
+    elif boss:
+        reporting = f"上级 {boss}"
+    else:
+        reporting = "向本次任务负责人汇报"
+    scope = ("只有明确派给我的执行步骤才能在项目内修改文件" if b["role"] == "worker" and b["write"]
+             else "只读，不修改项目文件")
+    setting = "账号默认"
+    if b["provider"] in ("local", "dsh"):
+        scope, setting = "只处理派工文字，不操作文件和项目工具", "设置默认"
+    duty = plain(b.get("duty"), 1000)
+    return (f'# {b["name"]} · {ROLE[b["role"]]}\n\n'
+            f'- {reporting}\n- 运行端与设置　{PROVIDER[b["provider"]]} · {plain(b["model"]) or setting}\n'
+            f'- 工作范围　{scope}\n- 个人分工　{duty or "按以下职责和本轮任务执行"}\n')
+
+
+def _read(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("无法读取岗位文件，请检查文件权限和链接。") from None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+              "岗位文件需要是当前用户的独立文本文件。")
+        raw = stream.read(32_769)
+    check(len(raw) <= 32_768, "岗位文件太大。")
+    try:
+        return raw.decode("utf-8-sig").replace("\r\n","\n")
+    except UnicodeError:
+        raise ValueError("请将岗位文件保存为 UTF-8 文本。") from None
+
+
+def _replace(path, raw, expected):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(raw)
+            stream.flush()
+            check(_read(path) == expected, "文件刚刚被修改，请重新打开。")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _body(text, limit):
+    check(isinstance(text, str) and text.strip() and "\x00" not in text, "Markdown 不能为空或含空字符。")
+    check(BOUNDARY.strip() not in text and len(text.strip()) <= limit, f"Markdown 正文限 {limit} 字。")
+    return text.strip()
+
+
+class Books:
+    def __init__(self, home):
+        self.home = Path(home) / "handbooks"
+        self.defaults = {k:(TEMPLATES / (k + ".md")).read_text(encoding="utf8").strip()
+                         for k in (*ROLE, "Models")}
+
+    def folder(self, root):
+        check(root, "请先打开工作间。")
+        private_folder(self.home)
+        folder = self.home / digest(root)
+        private_folder(folder)
+        return folder
+
+    def path(self, root, b=None):
+        folder = self.folder(root)
+        if b is None:
+            return folder / "Supervisor-Models.md"
+        ident = b["id"]
+        check(isinstance(ident, str) and re.fullmatch("[A-Za-z0-9_-]{1,64}",ident),
+              "成员编号无效，无法定位岗位文件。")
+        # The ID keeps two independent workers separate even after renaming.
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", b["name"])[:26].strip(". ") or ROLE[b["role"]]
+        return folder / f"{name}--{ident}.md"
+
+    def read(self, root, bees, b=None, before=None, *, sync=False):
+        path = self.path(root, b)
+        template = self.defaults[b["role"] if b else "Models"]
+        header = profile_header(b, bees) if b else ""
+        limit = ROLE_LIMIT if b else GUIDE_LIMIT
+        original = _read(path)
+        prior = None
+        if b and before and before["id"] == b["id"] and before["name"] != b["name"]:
+            prior = self.path(root, before)
+            if prior != path and original is None and _read(prior) is not None:
+                check(not path.exists() and not path.is_symlink(), "名称已存在，岗位文件未改名。")
+                prior.rename(path)
+                original = _read(path)
+        if original is None:
+            body = template
+        else:
+            body = original.split(BOUNDARY,1)[-1] if b else original
+            if b and before and b["role"] != before["role"]:
+                body = current_text(body.strip(), before["role"], self.defaults)
+                old = self.defaults[before["role"]]
+                if body.strip().startswith(old):
+                    body = template + body.strip()[len(old):]
+        body = _body(body, limit)
+        prefix = header + "\n" + BOUNDARY + "\n" if b else ""
+        raw = prefix + body + "\n"
+        if original is None or (sync and b and BOUNDARY in original and original != raw):
+            _replace(path, raw, original)
+            original = raw
+        return dict(header=header, body=body, filename=path.name, revision=digest(original),
+                    limit=limit, template=template, path=str(path))
+
+    def save(self, root, bees, b, body, revision):
+        current = self.read(root, bees, b)
+        check(current["revision"] == revision, "此 Markdown 已在别处修改，未覆盖。请重新打开。")
+        text = _body(body, current["limit"])
+        prefix = current["header"] + "\n" + BOUNDARY + "\n" if b else ""
+        path = self.path(root,b)
+        old = _read(path)
+        check(old is not None and digest(old) == revision, "此 Markdown 已在别处修改，未覆盖。")
+        _replace(path, prefix + text + "\n", old)
+
+    def sync(self, root, bees, previous=()):
+        old = {b["id"]:b for b in previous}
+        self.read(root, bees)
+        for b in bees:
+            self.read(root, bees, b, old.get(b["id"]), sync=True)
+
+    def role(self, root, bees, b):
+        row = self.read(root, bees, b)
+        return clean(row["header"] + "\n" + current_text(row["body"], b["role"], self.defaults), 4500)
+
+    def guide(self, root, bees):
+        return clean(current_text(self.read(root, bees)["body"], "Models", self.defaults), GUIDE_LIMIT)
+

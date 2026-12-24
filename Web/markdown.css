@@ -1,0 +1,35 @@
+/* The same content fits a compact reply, a thread, and the full message. */
+.messageMarkdown{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;
+ -webkit-user-select:text;user-select:text}
+.modal .messageMarkdown{font-size:14px;line-height:1.7;margin:9px 0}
+#modalContent>.messageMarkdown:only-child{margin:0}
+.messageMarkdown :where(h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,hr){margin:0}
+.messageMarkdown :is(h1,h2,h3,h4,h5,h6){font-size:1em;font-weight:675;line-height:1.45;letter-spacing:normal}
+.messageMarkdown h1{font-size:1.25em}
+.messageMarkdown h2{font-size:1.15em}
+.messageMarkdown h3{font-size:1.07em}
+.messageMarkdown p{white-space:pre-wrap;line-height:inherit}
+.messageMarkdown strong{font-weight:680}
+.messageMarkdown :is(ul,ol){padding-inline-start:1.45em}
+.messageMarkdown ol{padding-inline-start:1.8em}
+.messageMarkdown li+li{margin-top:.18em}
+.messageMarkdown li::marker{color:var(--tone);font-weight:590}
+.messageMarkdown blockquote{padding-inline-start:.8em;color:var(--muted);border-left:3px solid var(--gold)}
+.messageMarkdown hr{border:0;border-top:1px solid var(--line)}
+.messageMarkdown>*+*,.messageMarkdown :is(li,blockquote)>*+*{margin-top:.6em}
+.messageMarkdown>*+:is(h1,h2,h3,h4,h5,h6){margin-top:.9em}
+.messageMarkdown :is(h1,h2,h3,h4,h5,h6)+*,.messageMarkdown li>:is(ol,ul){margin-top:.28em}
+.messageMarkdown code{font:.9em/1.5 ui-monospace,'SF Mono',Menlo,monospace;
+ background:color-mix(in srgb,var(--ink) 6%,transparent);border-radius:4px;padding:.12em .28em;white-space:pre-wrap;overflow-wrap:anywhere}
+.messageMarkdown pre,.messageMarkdown .mdTable{max-width:100%;overflow-x:auto;border:1px solid var(--line);
+ border-radius:8px;background:var(--paper)}
+.messageMarkdown pre{font:.92em/1.55 ui-monospace,'SF Mono',Menlo,monospace;tab-size:4;padding:.6em .8em}
+.messageMarkdown pre code{font:inherit;white-space:pre;overflow-wrap:normal;background:none;padding:0}
+.messageMarkdown table{border-spacing:0;font-size:.94em;line-height:1.55;min-width:100%}
+.messageMarkdown :is(th,td){text-align:start;vertical-align:top;padding:.4em .65em;min-width:4.5em;max-width:28em}
+.messageMarkdown th{font-weight:650;background:var(--sub)}
+.messageMarkdown td{border-top:1px solid var(--line)}
+.messageMarkdown :is(th,td)+*{border-inline-start:1px solid var(--line)}
+.messageMarkdown .mdAddress{color:var(--link);font-size:.92em}
+.messageMarkdown .mdMath{font-family:'STIX Two Math','Times New Roman',serif;font-size:1.09em}
+.messageMarkdown :is(sup,sub){line-height:0;font-size:.76em}

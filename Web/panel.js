@@ -1,0 +1,155 @@
+'use strict';
+function rightPanel(){
+ const sel=find(ui.selected), chat=ui.right==='chat';
+ const detail=supervised()?null:sel;
+ taskContext(chat,detail);
+ let un=S.approvals.length;
+ const u=totals();
+ dom('rightHead',btn('right',ico('message',17)+(detail?'对话':'主对话')+(un?' '+chip(un,'attention'):ui.unread?' '+chip(ui.unread):''),'chat',chat?'active':'')+
+     btn('right',ico('bars',16)+'用量'+(u.count?`<small>${compact(u.sum)}</small>`:''),'usage',ui.right==='usage'?'active':'')+
+     btn('right',ico('ticket',16)+'额度','quota',ui.right==='quota'?'active':''));
+ $('composer').hidden=!chat; $('inbox').hidden=!chat; $('meters').hidden=chat; $('selected').hidden=!sel||ui.right==='quota'||ui.right==='usage'&&ui.allUsage;
+ dom('selected',sel?`<div class="profile">
+     ${ib('unselect','back','回到全组')}
+     <div class="miniBee">${art(sel)}</div>
+     <div class="miniCol"><strong class="clip">${h(sel.name)}</strong><small class="clip">${h(roles[sel.role])} · ${h(provider(sel))}</small></div>
+     ${ib('beeMenu','dots','成员操作',sel.id)}
+   </div><div class="agentBlurb">
+     <div class="line">${status(sel)}<span class="clip">${h(labelOf(sel))}</span></div>
+     ${sel.duty?`<div class="clamp" title="${h(sel.duty)}">${h(sel.duty)}</div>`:''}
+     ${sel.session?`<div class="clip subtle">${sel.observing?(sel.requests?'接收提问 · ':'已订阅 · '):sel.tracking?'同步状态 · ':''}会话 ${h(sel.session.slice(0,12))}…</div>`:''}
+     ${sel.status==='error'&&activityOf(sel).kind==='error'?`<div class="errorText">${h(sel.summary)}</div>`:''}
+     <div class="miniActions">${btn("edit",ico("edit",14)+"设置",sel.id,"mini","编辑成员",S.busy)}
+      ${btn("sub",ico("plus",14)+"Subagent",sel.id,"mini","添加 Subagent",S.busy)}
+      ${btn("details",ico("info",14)+"详情",sel.id,"mini")}</div>
+   </div>
+`:'');
+ const held=chat&&!un?S.bees.filter(b=>b.codexInUse&&(sel?b.id===sel.id:b.enabled)):[];
+ $('approvals').hidden=!un&&!held.length;
+ const locks=held.map(b=>`<div class="codexBranch">
+  <div>${ico('branch',15)}<b class="clip">${h(b.name)}</b><span>已在 Codex 中打开</span>
+  ${btn('bindCodex','接入原会话',b.id,'mini','在成员设置中确认使用原窗口的消息队列',S.busy||S.configuring)}</div>
+  <p>${ui.target==='flow'?'本轮临时执行，保留原窗口和绑定。':'仍被占用时，单独发送将从现有进度分支。'}</p></div>`).join('');
+ dom('approvals',locks+S.approvals.map(a=>`<div class="approve"><div><b>${h(a.name)}</b>
+ ${a.type==='join'? '申请加入 · '+h(aliases[a.client]||'外部客户端') : '希望转发到 '+h(a.to)}</div>
+ <p>${a.type==='join'?'只允许组内收发。触发模型调用需单独确认。':h(a.text)}</p>
+ <div class="line">${btn('deny','拒绝',a.id,'soft')+btn('allow',a.type==='join'?'允许加入':'确认转发',a.id,'primary')}</div></div>`).join(''));
+ if(!chat){if(ui.right==='quota')quotaPanel();else usagePanel();return}
+
+ let body=roomHistory(detail);
+ const active=S.bees.filter(b=>(!detail||b.id===detail.id)&&b.status==='running'&&
+   (!supervised()||b.role==='king'&&(!b.flowId||b.phase==='wrap'))&&
+   (detail||!b.flowId||b.phase!=='work'||!S.runs.some(r=>r.id===b.flowId)))
+    .map(b=>streamItem(b)).join('');
+ if(!body&&!active){
+  const sel=detail;
+  body=`<div class="welcome">
+    <div class="combArt">${sel?art(sel):art(S.bees.find(b=>b.role==='king')||{role:'king'},false)}</div>
+    <h3>${sel?'与'+h(sel.name)+'单独沟通':'蜂群主对话'}</h3>
+    <p>${sel?'下方消息只交给这位成员。组内转发会保留来源。':!S.root?'先选择一个项目文件夹，所有成员都将使用它。':supervised()?'把目标交给主管。组员负责实施和审查，主管向你汇报结果。':'工作间已打开，尚未发起任务。请在下方输入目标，负责人会按需分工。'}</p>
+    <div class="starters">${S.root?btn('draft',ico('file',15)+'梳理项目结构','请只读梳理当前项目的结构、主要入口和运行方式，标明需要核实的部分。','starter')+
+       btn('draft',ico('checkfile',15)+'审查本次变更','请审查当前工作区的变更，列出影响、风险和验证建议。不要改动文件。','starter'):btn('choose',ico('folder')+'选择文件夹','','primary')}</div>
+   </div>`;
+ }
+ const box=$('inbox'), bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+ const last=S.runs[0],newDelivery=!detail&&last?.status==='done'&&S.messages.at(-1)?.run===last.id&&
+    ![...box.querySelectorAll('.exchange[data-finished]')].some(el=>el.dataset.run===last.id);
+ const prev=box.scrollTop;
+ dom('chatHistory',body);
+ dom('chatStreams',active);
+ if(bottom||ui.autoChat){
+  box.scrollTop=box.scrollHeight;
+  if(newDelivery)locateExchange(last.id,true);
+ }else box.scrollTop=prev;
+ ui.autoChat=false;
+ const dest=find(ui.target);
+ composeRecipient(dest);
+ $('prompt').disabled=!S.root;
+ const watchLabel=S.fsPending?'等待文件访问':S.fs?'文件事件已连接':'监测未连接';
+ dom('shareHint',S.root?btn('reveal',ico('folder',13)+`<span class="clip">${h(pathName(S.root))}</span>`+dot(S.fs?'done':'waiting')+watchLabel,'','hint',S.root):btn('choose',ico('folder',14)+'选择共享目录','','hint'));
+ sendState();
+}
+function updateStream(packet){
+ if(S.root!==packet.root)return;
+ const box=$('inbox');
+ const scroll=ui.right==='chat'&&box.scrollHeight-box.scrollTop-box.clientHeight<60;
+ for(const piece of packet.pieces){
+   const b=find(piece.id);
+   if(!b||b.status!=='running'||b.turn!==piece.turn)continue;
+   b.stream=piece.text;
+   const span=$('stream-'+b.id);
+   if(span&&ui.right==='chat')span.textContent=b.stream;
+ }
+ if(scroll)box.scrollTop=box.scrollHeight;
+}
+function sendState(){
+ const pending=ui.progress||S.stopping||S.configuring;
+ $('send').disabled=!!pending||!S.root||!$('prompt').value.trim()||(S.busy&&ui.target==='flow');
+ dom('send',ico('arrow',17)+(isAuto()?'派工':ui.target==='flow'?'启动':'发送'));
+ $('kbd').textContent=S.busy&&ui.target==='flow'?(supervised()?'主管协调中':'可单独追加消息'):'⌘ ↵ 发送';
+}
+function totals(){
+ const known=S.bees.filter(b=>b.usage?.total!=null);
+ return {sum:known.reduce((sum,b)=>sum+b.usage.total,0), count:known.length};
+}
+function meter(v,remaining=false){
+ const used=v==null?null:remaining?100-v:v;
+ return `<div class="barMeter ${used==null?'na':used>=90?'high':used>=75?'med':''}"><i style="width:${Math.min(100,Math.max(0,v||0))}%"></i></div>`;
+}
+function usageRow(b){
+ const u=b.usage||{}, value=pct(u);
+ const context=contextInfo(b);
+ const last=u.model?modelLabel(u.model,b.provider):labelOf(b);
+ return `<div class="usageRow" data-member="${h(b.id)}">
+  <div class="usageHead"><div class="miniBee">${art(b,false)}</div>
+   <div class="miniCol"><strong class="clip">${h(b.name)}</strong><small class="clip" title="${h(u.model?'最近上报 · '+u.model:last)}">${h(provider(b))} · ${u.model?'最近 ':'当前 '}${h(last)}</small></div>
+   <b>${num(u.total)}</b></div>
+  <div class="line usageStatus"><span>${dot(activityOf(b).kind)} ${h(awakeLabel(b))}${working(b)?' · 工作中':''}</span>
+   <span>${h(context.has?context.time:'')}</span></div>
+  <div class="line" title="${h(context.hint)}"><span>${context.label}上下文</span><span>${u.context!=null?num(u.context)+' / '+(u.window?num(u.window):'上限未知'):'未上报'} ${value==null?'':' · '+percent(value)}</span></div>
+  ${meter(value)}
+  <div class="tokenStats"><div>输入<b>${num(u.input)}</b></div><div>输出<b>${num(u.output)}</b></div><div>缓存命中<b>${num(u.cached)}</b></div></div>
+  ${u.at?`<small class="subtle">${u.scope==='turn'?'已采集的轮次':'会话累计'} · ${at(u.at,true)}</small>`:''}
+ </div>`;
+}
+function quota(p){
+ const info=S.providers[p]||{}, limits=validLimits(info), loading=info.loading||info.refreshing||info.quotaLoading;
+ const expired=info.limits?.length&&!limits.length;
+ const source=info.quotaAt?'Antigravity CLI':info.fromCall?'会话上报':p==='cage'?'Cage 默认账号':'连接检查';
+ const message=textSource(p)?(p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':'Harness 返回 Token 统计，当前未接入账户余额。'):loading&&!limits.length?'正在后台查询，可继续工作。':
+  info.quotaDetail||(expired?'数据已过期，请刷新查看最新额度。':!limits.length?
+  p==='gravity'?'Antigravity 暂无可用额度数据。可在 Models & Usage 中核对。':p==='cage'?'在 Debian 里查询 Claude Cage 默认账号，或等待任务上报。':'暂未上报，已有 Token 统计见「用量」。':'');
+ return `<div class="quota" data-engine="${p}"><div class="line"><strong>${badge({provider:p},19)} ${h(aliases[p])}</strong>
+ <span class="sourceState">${loading?dot('running')+' 更新中':limits.length?'剩余':expired?'已过期':'未上报'}</span></div>
+ ${S.root&&limits.length&&info.available===false&&!info.loading?`<p class="quotaOffline">${dot('waiting')} 当前工作间${connectionLabel(info)}。这里显示的是账号额度。 ${btn('links','查看连接','','textBtn')}</p>`:''}
+ ${limits.map(l=>`<div class="line quotaLine"><span>${h(l.name)}</span><b title="${rounded(100-l.percent)}%">${leftPercent(l.percent)}</b></div>${meter(100-l.percent,true)}
+ ${l.reset?`<small class="subtle">${at(l.reset*1000,true)} 重置</small>`:''}`).join('')}
+ ${limits.length&&info.limitAt?`<small class="sample" title="${h(info.quotaSource||source)}">${h(source)} · ${at(info.limitAt,true)}</small>`:''}
+ ${message?`<p class="fine">${h(message)}</p>`:''}
+ ${(info.actions||[]).filter(a=>a.id==='refresh_limits').map(a=>btn('configure',ico('retry',14)+h(a.label),p+'|'+a.id,'mini','',S.configuring||S.busy||loading)).join('')}</div>`;
+}
+let expireLimits=null;
+function validLimits(info){
+ return (info.limits||[]).filter(l=>Number.isFinite(l.percent)&&l.percent>=0&&l.percent<=100&&(!l.reset||l.reset*1000>Date.now())&&(!info.limitUntil||info.limitUntil>Date.now()));
+}
+function quotaPanel(){
+ dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立额度悬浮窗 · ⌘⇧U')+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
+ ${providerKeys().map(quota).join('')}
+ <p class="fine">仅显示来源实际提供的额度，15 分钟后隐藏旧数据。</p>`);
+}
+function usagePanel(){
+ const u=totals(), sel=ui.allUsage?null:find(ui.selected);
+ dom('meters',`<div class="totals"><div class="line"><strong>全组累计 Token</strong>${ib('discover','retry','更新用量与连接')}</div>
+   <b class="amount">${u.count?num(u.sum):'—'}</b><p>${u.count}/${S.bees.length} 位成员有记录 · 含已接入会话的历史</p>${shareLegend(u.sum)}</div>
+ <div class="usageSection">${sel?'当前成员':'成员上下文'}</div>${(sel?[sel]:S.bees).map(usageRow).join('')}
+ <p class="fine">输入包含缓存命中。上下文取最近一次模型请求，各端的统计范围有所不同。未报告窗口大小时只显示实际用量。</p>`);
+}
+function render(){
+ header();instruments();
+ if(ui.mode==='graph')graph();else memberList();
+ headerFeed();rightPanel();
+ refreshDetailActivity();
+ if(ui.dialog==='links')connectionContent();
+ if(ui.dialog==='run')runInfo(ui.run);
+}
+

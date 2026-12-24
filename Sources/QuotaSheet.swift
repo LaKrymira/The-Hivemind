@@ -1,0 +1,353 @@
+import AppKit
+
+private extension NSColor {
+    static let caption = NSColor(name:nil) { a in
+        a.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+            ? NSColor(srgbRed:0.748, green:0.736, blue:0.738, alpha:1)
+            : NSColor(srgbRed:0.378, green:0.358, blue:0.343, alpha:1)
+    }
+    static let healthy = NSColor(name:nil) { a in
+        a.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+            ? NSColor(srgbRed:0.37, green:0.818, blue:0.676, alpha:1)
+            : NSColor(srgbRed:0.08, green:0.628, blue:0.49, alpha:1)
+    }
+    static let lowQuota = NSColor(name:nil) { a in
+        a.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+            ? NSColor(srgbRed:1,green:0.75,blue:0.31,alpha:1)
+            : NSColor(srgbRed:0.64,green:0.32,blue:0.02,alpha:1)
+    }
+    static let criticalQuota = NSColor(name:nil) { a in
+        a.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+            ? NSColor(srgbRed:1,green:0.56,blue:0.52,alpha:1)
+            : NSColor(srgbRed:0.74,green:0.22,blue:0.18,alpha:1)
+    }
+}
+
+private func numberText(_ value: Double) -> String {
+    value.formatted(.number.locale(Locale(identifier: "en_US")).precision(.fractionLength(0)))
+}
+private func percentText(_ value: Double) -> String {
+    if value > 0 && value < 0.05 { return "<0.1%" }
+    if value > 99.95 && value < 100 { return ">99.9%" }
+    return value.formatted(.number.locale(Locale(identifier: "en_US")).precision(.fractionLength(0...1))) + "%"
+}
+@MainActor
+private func label(_ size: CGFloat, _ weight: NSFont.Weight = .regular,
+                   _ color: NSColor = .labelColor, digits: Bool = false) -> NSTextField {
+    let v = NSTextField(labelWithString: "")
+    v.font = digits ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+    v.textColor = color
+    v.lineBreakMode = .byTruncatingTail
+    v.maximumNumberOfLines = 1
+    return v
+}
+@MainActor
+private func symbol(_ name: String, _ size: CGFloat, _ description: String? = nil) -> NSImage? {
+    NSImage(systemSymbolName: name, accessibilityDescription: description)?
+        .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+}
+@MainActor
+private final class PanelTool: NSButton {
+    private var hover: NSTrackingArea?
+    private var inside = false { didSet { needsDisplay = true } }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let previous = hover { removeTrackingArea(previous) }
+        let area = NSTrackingArea(rect:.zero, options:[.activeAlways,.inVisibleRect,.mouseEnteredAndExited],
+                                  owner:self, userInfo:nil)
+        hover = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event:NSEvent) { inside = true }
+    override func mouseExited(with event:NSEvent) { inside = false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func draw(_ dirtyRect:NSRect) {
+        if inside || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : 0.08).setFill()
+            NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:0), xRadius:6, yRadius:6).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+@MainActor
+private func tool(_ name: String, _ hint: String) -> NSButton {
+    let v = PanelTool(frame: .zero)
+    v.imagePosition = .imageOnly
+    v.image = symbol(name, 12, hint)
+    v.toolTip = hint
+    v.bezelStyle = .recessed
+    v.isBordered = false
+    v.contentTintColor = .caption
+    return v
+}
+@MainActor
+private class QuotaSeparator: NSView {
+    override func draw(_ dirtyRect:NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        NSRect(x:0,y:0,width:bounds.width,height:0.5).fill()
+    }
+}
+
+/// All windows stay visible in the same scrolling list, including model-specific
+/// Antigravity buckets. Narrow widths trim the middle of names, preserving the window.
+@MainActor
+private final class QuotaLine: NSView {
+    let title = label(12)
+    let time = label(10, .regular, .caption, digits: true)
+    let value = label(12, .semibold, .labelColor, digits: true)
+    let icon = NSImageView()
+    var percent: Double?
+    var reset = ""
+    var separator = false
+    override var isFlipped: Bool { true }
+
+    init(source s: QuotaReport.Source, stamp: String, divider: Bool, noRoot: Bool) {
+        super.init(frame: .zero)
+        separator = divider
+        let mark: String
+        switch s.id {
+        case "codex": mark = "terminal"; icon.contentTintColor = .labelColor
+        case "cage": mark = "hexagon"; icon.contentTintColor = .systemOrange
+        default: mark = "square.2.layers.3d"; icon.contentTintColor = .systemIndigo
+        }
+        icon.image = symbol(mark, 13)
+        title.stringValue = s.title
+        title.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        if noRoot { time.stringValue = "未选项目" }
+        else if s.loading { time.stringValue = "检查中" }
+        else if !s.online { time.stringValue = s.limits.isEmpty ? "离线" : "离线快照 · " + stamp }
+        else if s.stale { time.stringValue = "记录已过期" }
+        else if s.limits.isEmpty { time.stringValue = "未上报" }
+        else if !stamp.isEmpty { time.stringValue = stamp + " 更新" }
+        time.alignment = .right
+        time.toolTip = s.detail
+        for v in [icon, title, time] as [NSView] { addSubview(v) }
+    }
+
+    init(limit row: QuotaReport.Limit, stamp: String) {
+        super.init(frame:.zero)
+        percent = row.remaining
+        reset = stamp
+        time.stringValue = stamp.isEmpty ? "" : stamp + " 重置"
+        title.stringValue = row.name
+        title.lineBreakMode = .byTruncatingMiddle
+        title.textColor = .caption
+        time.alignment = .right
+        value.alignment = .right
+        value.textColor = row.remaining <= 10 ? .criticalQuota : row.remaining <= 25 ? .lowQuota : .labelColor
+        value.stringValue = percentText(row.remaining)
+        let hint = row.name + " · 剩余 " + value.stringValue + (stamp.isEmpty ? " · 未报告重置时间" : " · " + stamp + " 重置")
+        for v in [title, time, value] { v.toolTip = hint; addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError("No nib") }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let mini = w < QuotaSheet.narrow
+        let pad: CGFloat = mini ? 12 : 16
+        if percent == nil {
+            icon.frame = NSRect(x:pad, y:10, width:16, height:16)
+            let right = min(106, ceil(time.attributedStringValue.size().width)+9)
+            title.frame = NSRect(x:pad+20, y:9, width:max(0,w-pad*2-24-right), height:18)
+            time.frame = NSRect(x:w-pad-right, y:11, width:right, height:16)
+        } else {
+            let numX = w - pad - 52
+            let timeWidth: CGFloat = reset.isEmpty ? 0 : 101
+            let timeX = (mini ? w - pad : numX) - timeWidth
+            title.frame = NSRect(x:pad, y:0, width:max(0,(mini ? numX : timeX)-pad-4), height:17)
+            time.frame = NSRect(x:timeX, y:mini ? 15 : 2, width:timeWidth, height:16)
+            value.frame = NSRect(x:numX, y:0, width:52, height:17)
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pad: CGFloat = bounds.width < QuotaSheet.narrow ? 12 : 16
+        let length = bounds.width - 2*pad - (percent != nil && bounds.width < QuotaSheet.narrow && !reset.isEmpty ? 106 : 0)
+        if separator {
+            NSColor.separatorColor.withAlphaComponent(0.33).setFill()
+            NSRect(x: pad, y:0, width:length, height:0.5).fill()
+        }
+        guard let left = percent, length > 0 else { return }
+        let track = NSRect(x:pad, y:20, width:length, height:4)
+        NSColor.labelColor.withAlphaComponent(0.09).setFill()
+        NSBezierPath(roundedRect:track, xRadius:2, yRadius:2).fill()
+        if left > 0 {
+            (left <= 10 ? NSColor.systemRed : left <= 25 ? NSColor.systemOrange : NSColor.healthy).setFill()
+            let fill = NSRect(x:pad, y:20, width:max(1,length * left / 100), height:4)
+            NSBezierPath(roundedRect:fill, xRadius:2, yRadius:2).fill()
+        }
+    }
+}
+
+@MainActor
+private final class QuotaList: NSView {
+    override var isFlipped: Bool { true }
+    private var sources = [QuotaReport.Source]()
+    private var zone = ""
+    private var inProject = false
+
+    func update(_ report: QuotaReport) {
+        let local = TimeZone.current.identifier
+        let hasProject = !report.project.isEmpty
+        guard report.sources != sources || zone != local || inProject != hasProject else { return }
+        sources = report.sources
+        inProject = hasProject
+        zone = local
+        subviews.forEach { $0.removeFromSuperview() }
+        let date = DateFormatter()
+        date.locale = Locale(identifier:"zh_CN")
+        date.timeZone = .current
+        date.dateFormat = "MM/dd HH:mm"
+        for (n, s) in sources.enumerated() {
+            let stamp = s.sampled.map { String(date.string(from: $0).suffix(5)) } ?? ""
+            addSubview(QuotaLine(source: s, stamp: stamp, divider: n > 0, noRoot: !inProject))
+            for limit in s.limits {
+                let reset = limit.reset.map { date.string(from:$0) } ?? ""
+                addSubview(QuotaLine(limit:limit, stamp:reset))
+            }
+        }
+    }
+
+    func fit(width: CGFloat) {
+        var y: CGFloat = 0
+        for case let line as QuotaLine in subviews {
+            let height: CGFloat = line.percent == nil ? 36 : 35
+            line.frame = NSRect(x:0, y:y, width:width, height:height)
+            y += height
+        }
+        let size = NSSize(width:width, height:y)
+        if frame.size != size { setFrameSize(size) }
+    }
+}
+
+@MainActor
+private final class QuotaBackdrop: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func draw(_ dirtyRect:NSRect) {
+        let dark = effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+        let color = dark ? NSColor(srgbRed:0.125,green:0.12,blue:0.13,alpha:0.86)
+                         : NSColor(srgbRed:1,green:0.99,blue:0.98,alpha:0.94)
+        color.setFill()
+        bounds.fill()
+    }
+}
+
+@MainActor
+final class QuotaSheet: NSVisualEffectView {
+    private let backdrop = QuotaBackdrop()
+    static let narrow: CGFloat = 290
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { true }
+    private let scroll = NSScrollView()
+    private let list = QuotaList()
+    private let header = label(13, .semibold)
+    private let badge = NSImageView()
+    private let project = label(10.5, .medium, .caption)
+    private let total = label(13, .semibold, .labelColor, digits:true)
+    private let usage = label(11, .regular, .caption)
+    private let context = label(11, .medium, .caption)
+    private let top = QuotaSeparator(), bottom = QuotaSeparator()
+    let close = tool("xmark", "关闭额度悬浮窗")
+    let refresh = tool("arrow.clockwise", "刷新额度与连接")
+    let details = tool("arrow.up.forward.square", "在主窗口查看账号额度")
+    let compact = tool("arrow.down.right.and.arrow.up.left", "切换紧凑模式")
+    let pin = tool("pin.fill", "取消置顶")
+
+    var pinned = true {
+        didSet {
+            let title = pinned ? "取消置顶" : "悬浮窗置顶"
+            pin.image = symbol(pinned ? "pin.fill" : "pin", 12, title)
+            pin.toolTip = title
+            pin.contentTintColor = pinned ? .systemOrange : .caption
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame:frame)
+        material = .popover
+        blendingMode = .behindWindow
+        state = .active
+        badge.image = symbol("chart.pie.fill", 15)
+        badge.contentTintColor = .systemOrange
+        header.stringValue = "剩余额度"
+        usage.stringValue = "全组 Token"
+        total.alignment = .right
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = list
+        for v in [backdrop, badge, header, project, refresh, details, compact, pin, close, scroll, top, bottom,
+                  total, usage, context] as [NSView] { addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError("No nib") }
+
+    override func hitTest(_ point:NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit === badge || hit === header || hit === project { return self }
+        return hit
+    }
+
+    func update(_ r: QuotaReport, resetScroll: Bool) {
+        list.update(r)
+        refresh.isEnabled = r.canRefresh
+        refresh.toolTip = r.project.isEmpty ? "请先打开工作间" : r.canRefresh ? "刷新额度与连接" : "正在检查额度与连接"
+        project.stringValue = r.project.isEmpty ? "未选工作间" : (r.project as NSString).lastPathComponent
+        project.toolTip = r.project
+        total.stringValue = r.reporting == 0 ? "未上报" : numberText(r.tokens)
+        total.toolTip = "全组累计 Token · \(r.reporting)/\(r.members) 位成员有记录，含已接入会话的历史"
+        usage.toolTip = total.toolTip
+        if let highest = r.contexts.first {
+            let p = highest.percent
+            context.stringValue = (highest.live ? "本轮上下文 " : "上次上下文 ") + percentText(p) + " · " + highest.name
+            context.textColor = p >= 90 ? .criticalQuota : p >= 75 ? .lowQuota : .caption
+            context.toolTip = r.contexts.map {
+                let stamp = $0.sampled?.formatted(date:.numeric, time:.shortened) ?? ""
+                return "\($0.name) · \($0.live ? "本轮" : "上次") \(numberText($0.used)) / \(numberText($0.size)) Token · \(percentText($0.percent)) \(stamp)"
+            }.joined(separator:"\n")
+        } else {
+            context.stringValue = "上下文比例暂未上报"
+            context.textColor = .caption
+            context.toolTip = nil
+        }
+        needsLayout = true
+        if resetScroll { list.scroll(.zero) }
+    }
+
+    override func layout() {
+        super.layout()
+        backdrop.frame = bounds
+        let w = bounds.width, h = bounds.height
+        let mini = w < Self.narrow
+        let pad: CGFloat = mini ? 12 : 16
+        let head: CGFloat = mini ? 42 : 51
+        let foot: CGFloat = mini ? 53 : 61
+        let buttons: CGFloat = mini ? 24 : 28
+        let tools = [close,pin,compact,details,refresh]
+        let titleWidth = max(0, w-2*pad-buttons*CGFloat(tools.count)-18)
+        let offset = round((head-24)/2)
+        badge.frame = NSRect(x:pad, y:offset+3, width:17, height:17)
+        header.frame = NSRect(x:pad+22, y:mini ? 12 : 8, width:titleWidth, height:19)
+        project.isHidden = mini
+        project.frame = NSRect(x:pad+22, y:26, width:titleWidth, height:17)
+        for (i, b) in tools.enumerated() {
+            b.frame = NSRect(x:w - pad + 5 - CGFloat(i+1)*buttons, y:offset, width:buttons-1, height:24)
+        }
+        let hint = mini ? "展开额度悬浮窗" : "切换紧凑模式"
+        if compact.toolTip != hint || compact.image == nil {
+            compact.toolTip = hint
+            compact.image = symbol(mini ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left", 12, hint)
+        }
+        top.frame = NSRect(x:0, y:head-1, width:w, height:1)
+        scroll.frame = NSRect(x:0, y:head, width:w, height:max(0,h-head-foot))
+        list.fit(width:scroll.contentSize.width)
+        let y = h - foot
+        bottom.frame = NSRect(x:0, y:y, width:w, height:1)
+        usage.frame = NSRect(x:pad, y:y+9, width:75, height:17)
+        total.frame = NSRect(x:pad+75, y:y+7, width:w-pad*2-75, height:19)
+        context.frame = NSRect(x:pad, y:y+(mini ? 28 : 31), width:w-pad*2, height:18)
+    }
+}
+

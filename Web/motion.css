@@ -1,0 +1,64 @@
+/* Keep world coordinates, hit targets and the sprite's existing hover lift separate.
+   Only the illustration and its sleep marks move, never the station or plate. */
+@keyframes hiveBreath {
+  0%, 12%, 94%, 100% { transform: translateY(0) scaleY(1) }
+  49% { transform: translateY(-1px) scaleY(1.016) }
+}
+@keyframes hiveDream {
+  0%, 14%, 100% { transform: translate(0, 1px) rotate(8deg); opacity: .62 }
+  45% { transform: translate(1px, -1px) rotate(7deg); opacity: .96 }
+  77% { transform: translate(2px, -4px) rotate(5deg); opacity: .55 }
+}
+
+/* Settle in the final pose after entering sleep. No idle clock or animation
+   wakes the web process while the user is reading a finished conversation. */
+#cast .sleep .zzz { transform: translate(0, 1px) rotate(8deg); opacity: .62 }
+@media (prefers-reduced-motion: no-preference) {
+  #cast .sleep .sprite > .bee {
+    transform-origin: 50% 94%;
+    animation: hiveBreath 5.4s ease-in-out var(--beeDelay, 0s) 2;
+  }
+  #cast .sleep .zzz {
+    animation: hiveDream 5.4s ease-in-out var(--beeDelay, 0s) 2;
+  }
+  /* Keep the two existing wing poses exactly half a cycle apart. */
+  #cast .flying, #cast .flying .up { animation-delay: var(--beeDelay, 0s) }
+  #cast .flying .down { animation-delay: calc(var(--beeDelay, 0s) - .09s) }
+
+  /* Limit ambient motion in a crowded overview to the first twelve bees and
+     the selection. Flight and interactive poses remain available to all. */
+  #graph.dense #cast > .sleep:nth-child(n+14):not(.chosen) :is(.bee,.zzz) {
+    animation: none;
+  }
+  #cast .sleep .face:focus-visible .sprite { transform: translateY(-3px) scale(1.04) }
+
+  /* Keep feedback when macOS limits power. Each state transition plays a
+     short motion, and transfers have an arrival cue without a JS frame loop. */
+  :root.lowPower #cast .sleep :is(.bee,.zzz) { animation-iteration-count: 1 }
+  :root.lowPower #cast .flying { animation-iteration-count: 5 }
+  :root.lowPower #cast .flying :is(.up,.down) { animation-iteration-count: 46 }
+  :root.lowPower #wires :is(.route,.pulseWire) { animation: none }
+  :root.lowPower .dot.running::after { animation-iteration-count: 1 }
+  :root.lowPower #traffic .parcel { animation: arrival .22s ease-out }
+  @keyframes arrival { from { opacity: 0 } to { opacity: 1 } }
+}
+
+/* A discrete pixel-art expression keeps interaction immediate, including for
+   keyboard users and people who prefer no continuous movement. */
+:root:not(.motionPaused) :is(.sleep.moving .face, #view:not(.dragging) .sleep .face:is(:focus-visible,:active)) .down { display: none }
+:root:not(.motionPaused) :is(.sleep.moving .face, #view:not(.dragging) .sleep .face:is(:focus-visible,:active)) .awake { display: inline }
+:root:not(.motionPaused) :is(.sleep.moving .face, #view:not(.dragging) .sleep .face:is(:focus-visible,:active)) .zzz { visibility: hidden }
+@media (hover:hover) and (pointer:fine) {
+  :root:not(.motionPaused) #view:not(.dragging) .sleep .face:hover .down { display: none }
+  :root:not(.motionPaused) #view:not(.dragging) .sleep .face:hover .awake { display: inline }
+  :root:not(.motionPaused) #view:not(.dragging) .sleep .face:hover .zzz { visibility: hidden }
+}
+
+/* Pausing is reversible. On return the pose and wing phase continue in place. */
+#view.dragging :is(.bee,.bee > g,.zzz,.dot.running,.route,.pulseWire),
+#view.dragging .dot.running::after,
+:root.motionPaused .dot.running::after,
+:root.motionPaused :is(.bee,.bee > g,.zzz,.dot.running,#wires .route,#wires .pulseWire,.parcel) {
+  animation-play-state: paused !important;
+}
+

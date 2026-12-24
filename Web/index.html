@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Hivemind</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="board.css">
+<link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="instruments.css">
+<link rel="stylesheet" href="conversation.css">
+<link rel="stylesheet" href="markdown.css">
+<link rel="stylesheet" href="preferences.css">
+<link rel="stylesheet" href="sources.css">
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs id="beeFrames"></defs></svg>
+<header class="bar">
+  <div id="brand"><div id="brandIcon"></div><span>The Hivemind</span></div>
+  <div class="vr"></div>
+  <button id="folder" data-act="folders" title="打开工作间 · ⌘O"></button>
+  <div class="spacer"></div>
+  <button id="links" data-act="links"></button>
+  <div class="vr"></div>
+  <button id="metricsSwitch" data-act="metricsMenu" class="icon" aria-label="用量与额度栏设置" title="用量与额度栏设置" aria-haspopup="true" aria-controls="instruments"></button>
+  <button id="quotaFloat" data-act="toggleQuota" title="显示或隐藏额度悬浮窗 · ⌘⇧U" aria-label="额度悬浮窗"></button>
+  <button id="pin" data-act="pin" class="icon" aria-label="窗口置顶" title="窗口置顶"></button>
+  <button id="preferences" data-act="preferences" class="icon" title="个性化设置 · ⌘," aria-label="个性化设置"></button>
+  <button id="theme" data-act="theme" class="icon" aria-label="切换外观" title="切换外观"></button>
+  <button id="sidebar" data-act="sidebar" class="icon" aria-label="切换侧栏" title="切换侧栏"></button>
+</header>
+<section id="instruments" aria-label="用量与剩余额度" hidden></section>
+<div id="layout">
+  <main>
+    <section id="canvas">
+      <div class="pattern"></div>
+      <div class="boardHead">
+        <div id="headline"></div>
+        <div class="spacer"></div>
+        <div id="switch" class="tabs"></div>
+        <button data-act="team" class="icon" id="team" aria-label="蜂群设置" title="蜂群设置"></button>
+      </div>
+      <div id="view" tabindex="0" role="region" aria-label="蜂群画布。双击空白处添加蜜蜂，拖动蜜蜂调整位置，拖动空白处平移。">
+        <div id="graph">
+          <svg id="wires" width="1" height="1" fill="none" aria-hidden="true"></svg>
+          <div id="cast"></div>
+          <div id="traffic" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div id="members" hidden></div>
+      <div class="canvasTools">
+        <div id="zoom"></div><div id="arrange"></div>
+        <div class="spacer"></div>
+        <div id="playback" hidden></div>
+        <div id="pipelineControls"></div>
+        <button id="add" data-act="add" class="primary" title="添加蜜蜂 · 也可双击画布空白处或按 ⌘N"></button>
+      </div>
+    </section>
+    <div id="resize" role="separator" aria-label="调整动态区高度" aria-orientation="horizontal" tabindex="0"></div>
+    <section id="feed">
+      <div class="feedHead"><div id="feedTabs"></div><div class="spacer"></div><div id="feedInfo"></div></div>
+      <div id="rows" class="scroll"></div>
+    </section>
+  </main>
+  <aside>
+    <div id="rightHead"></div>
+    <div id="taskContext" hidden></div>
+    <div id="selected"></div>
+    <div id="approvals"></div>
+    <div id="inbox" class="scroll"><div id="chatHistory"></div><div id="chatStreams"></div></div>
+    <div id="meters" class="scroll" hidden></div>
+    <div id="composer">
+      <div id="sendbox">
+        <div id="recipient"></div>
+        <div id="followUp" hidden></div>
+        <textarea id="prompt" rows="3" maxlength="12000" placeholder="描述目标，交给 Supervisor 分工…" aria-label="任务或消息"></textarea>
+        <div class="composeFoot">
+          <button id="attach" data-act="attach" class="icon" title="引用工作间中的变更文件"></button>
+          <span id="kbd">⌘ ↵ 发送</span><div class="spacer"></div>
+          <button id="send" class="primary" data-act="send" aria-label="发送" title="发送 · ⌘↵"></button>
+        </div>
+      </div>
+      <div id="shareHint"></div>
+    </div>
+  </aside>
+</div>
+<div id="overlay" hidden></div>
+<div id="popover" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="bees.js"></script>
+<script src="marks.js"></script>
+<script src="render.js"></script>
+<script src="graph.js"></script>
+<script src="traffic.js"></script>
+<script src="markdown.js"></script>
+<script src="conversation.js"></script>
+<script src="handbook.js"></script>
+<script src="panel.js"></script>
+<script src="instruments.js"></script>
+<script src="models.js"></script>
+<script src="preferences.js"></script>
+<script src="sources.js"></script>
+<script src="app.js"></script>
+</body></html>

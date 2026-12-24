@@ -1,0 +1,19 @@
+{
+  "name": "swarm-bridge",
+  "displayName": "The Hivemind",
+  "version": "1.0.0",
+  "description": "加入当前共享项目的本机蜂群，查看成员、发送消息、接收事件和退出。首次配对需要在 The Hivemind 确认。",
+  "engines": { "cage": ">=0.2.8" },
+  "kind": "host",
+  "platforms": ["darwin"],
+  "permissions": ["files", "network"],
+  "categories": ["developer", "productivity"],
+  "contributes": {
+    "mcpServers": [
+      {
+        "id": "relay",
+        "command": ["python3", "-I", "server.py", "--project-dir", "${PROJECT_DIR}", "--client", "cage"]
+      }
+    ]
+  }
+}

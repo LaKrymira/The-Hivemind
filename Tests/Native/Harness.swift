@@ -1,0 +1,87 @@
+// Appended to a temporary copy of main.swift. Never compiled into the shipping app.
+private extension AppDelegate {
+    func runNativeCheck() async {
+        let stage = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SWARM_NATIVE_DIR"]!)
+        let first = stage.appendingPathComponent("示例 工作间")
+        let second = stage.appendingPathComponent("另外一组")
+        var phase = "startup"
+        let peer = Process()
+        func fail(_ reason: String) -> Never {
+            FileHandle.standardError.write(Data("NATIVE FAIL  \(phase) — \(reason)\n".utf8))
+            if peer.isRunning { peer.terminate() }
+            watcher?.stop()
+            bridge.finish()
+            exit(1)
+        }
+        func js(_ label: String, _ code: String) async throws {
+            phase = label
+            let result = try await webView.callAsyncJavaScript("""
+                try {
+                    \(code)
+                    return "OK";
+                } catch (e) {
+                    return String(e) + " " + String(e.stack || "");
+                }
+            """, arguments: ["first": first.path, "second": second.path], contentWorld: .page)
+            guard result as? String == "OK" else { fail(String(describing: result)) }
+            print("PASS  " + label)
+            fflush(stdout)
+        }
+        guard Bundle.main.bundleIdentifier?.hasPrefix("local.swarmstudio.nativecheck.") == true,
+              stage.lastPathComponent.hasPrefix("native-test-"),
+              Bundle.main.bundleURL.deletingLastPathComponent().path == stage.path,
+              !NSApp.isActive, window.alphaValue == 0 else { fail("test isolation") }
+        do {
+            func asset(_ name: String) throws -> String {
+                try String(contentsOf: resources.appendingPathComponent(name), encoding: .utf8)
+            }
+            if ProcessInfo.processInfo.environment["SWARM_QUOTA_ONLY"] != "1" {
+                try await js("AppKit + WKWebView + stdio + FSEvents + private relay",
+                             try asset("scenario.js") + "\nawait nativeCheck.boot();")
+                guard startupView == nil, root == first.path, window.title.hasSuffix(first.lastPathComponent) else {
+                    fail("first workspace title")
+                }
+                try await js("Top usage bar visibility, filter and restore", "await nativeCheck.instruments();")
+                guard defaults.string(forKey:"metricsMode") == "open",
+                      defaults.string(forKey:"metricsContent") == "all" else { fail("metrics preferences") }
+                try await js("Mixed roles, pinned Opus version and nested agent", "await nativeCheck.edit();")
+                try await js("Pipeline, public stream, native subagent and token usage", "await nativeCheck.flow();")
+
+                peer.executableURL = URL(fileURLWithPath: try asset("python.txt").trimmingCharacters(in: .whitespacesAndNewlines))
+                peer.arguments = ["-I", "-B", resources.appendingPathComponent("peer.py").path]
+                try peer.run()
+                try await js("MCP over Unix socket, pairing, inbox, forwarding approval and reply", "await nativeCheck.relay();")
+                peer.waitUntilExit()
+                guard peer.terminationStatus == 0 else { fail("local peer exited abnormally") }
+
+                try "excluded".write(to: first.appendingPathComponent(".env"), atomically: false, encoding: .utf8)
+                try "<script>bad()</script>\n正文".write(to: first.appendingPathComponent("预览 甲.txt"),
+                                                        atomically: false, encoding: .utf8)
+                try await js("Kernel file event, excluded path and safe preview", "await nativeCheck.file();")
+                application(NSApp, open: [second])
+                try await js("AppKit open, switched directory and empty state", "await nativeCheck.switched();")
+                guard root == second.path, window.title.hasSuffix(second.lastPathComponent) else {
+                    fail("second workspace title")
+                }
+                try await js("Read, edit and persist role Markdown and model guide", "await nativeCheck.handbook();")
+                try await js("Single room, selective dispatch, temporary helpers and nested results", "await nativeCheck.automatic();")
+                try await js("Follow-up with one retained context and no extra agent dispatch", "await nativeCheck.follow();")
+                try await js("Worker writes a real isolated file, reports context, returns to sleep and retains attribution", "await nativeCheck.editGoal();")
+                try "ignore".write(to: first.appendingPathComponent("old.txt"), atomically: false, encoding: .utf8)
+                try "new".write(to: second.appendingPathComponent("current.txt"), atomically: false, encoding: .utf8)
+                try await js("Watcher isolation, recent directory and persistence", "await nativeCheck.restore();")
+                try await js("Codex writer conflict and explicit same-ID binding without submitting", "await nativeCheck.binding();")
+            }
+            try await checkDetachedQuota(try asset("quota.js"), js:js)
+            guard !busy && root == first.path && !NSApp.isActive else { fail("unexpected app state") }
+            print("NATIVE PASS")
+            fflush(stdout)
+            // Like ⌘W, enter AppKit from the run loop, outside the Swift main queue.
+            // Otherwise its nested termination loop cannot deliver the bridge's EOF.
+            window.perform(#selector(NSWindow.performClose(_:)), with: nil, afterDelay: 0)
+        } catch {
+            let e = error as NSError
+            fail(e.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription)
+        }
+    }
+}

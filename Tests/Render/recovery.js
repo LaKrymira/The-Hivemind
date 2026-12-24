@@ -1,0 +1,37 @@
+// Recreate an existing private Supervisor with a desktop writer. Synthetic data only.
+const lockState=structuredClone(S);
+const supervisor=lockState.bees[0];
+Object.assign(supervisor,{session:'inert',model:'test',attached:false,codexInUse:true,usage:{model:'gpt-6.3-astra',total:1224}});
+Object.assign(lockState.providers.codex.sessions[0],{label:'Codex · 012345',mode:'原会话队列 · 沿用权限',status:'已打开',queueable:true,model:'gpt-6.3-astra'});
+lockState.messages=[1,2,3].map(n=>({id:'m'+n,from:'user',name:'你',to:supervisor.id,delivery:'异常',text:'离线测试消息 '+n,at:Date.now()}));window.receive(lockState);selectMember(supervisor.id);
+const expect=(val,why)=>{if(!val)throw new Error(why)};
+const pick=selector=>{
+ const el=document.querySelector(selector);
+ expect(el&&el.getClientRects().length&&!el.disabled,'missing '+selector);
+ el.click();
+};
+const val=key=>$(key).value;
+expect($('approvals').textContent.includes('接入原会话'),'active writer choice');
+expect($('inbox').clientHeight>=92&&$('approvals').scrollWidth<=$('approvals').clientWidth,'recovery hides chat');
+expect(document.querySelectorAll('[data-act="restoreFailed"]').length===3,'legacy failed messages');
+pick('[data-act="restoreFailed"][data-id="m3"]');
+expect(val('prompt')==='离线测试消息 3'&&ui.target===supervisor.id&&!ui.progress,'restore without submitting');
+pick('[data-act="restoreFailed"][data-id="m1"]');
+expect(val('prompt')==='离线测试消息 3','unrelated draft was overwritten');
+pick('#selected [data-act="edit"]');
+expect(!$('joinCodex').checked&&!$('model').disabled&&val('model')==='test','an unrelated edit opted into a queue or dropped the pin');
+pick('#overlay [data-act="dismiss"]');
+pick('#approvals [data-act="bindCodex"]');
+expect($('joinCodex').checked&&$('model').disabled&&!val('model'),'explicit original-mode edit');
+expect($('providerHelp').textContent.includes('队列'),'queue explanation');
+$('joinCodex').click();
+expect(!val('joinCodex').includes('disabled')&&!$('model').disabled&&val('model')==='test','pin lost after reverting switch');
+$('joinCodex').click();
+$('session').value='';$('session').dispatchEvent(new Event('change',{bubbles:true}));
+expect(!$('joinCodex').checked&&$('codexSwitch').hidden&&!$('model').disabled,'new thread accidentally attached');
+pick('#overlay [data-act="dismiss"]');
+const after=structuredClone(lockState);
+after.bees[0].session='new-fork';delete after.bees[0].codexInUse;
+window.receive(after);
+expect($('approvals').hidden&&val('prompt')==='离线测试消息 3'&&!ui.progress,'banner survived branch or draft lost');
+return {sessionRecovery:true,legacyDraft:true,explicitQueue:true,privateBranch:true,width:innerWidth};

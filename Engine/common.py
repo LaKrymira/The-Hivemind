@@ -1,0 +1,143 @@
+"""Local, user-owned project state. Never place command or inbox files in a workspace."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import tempfile
+import time
+import unicodedata
+
+
+ROLE = {"king": "Supervisor", "worker": "Worker", "review": "Reviewer", "liaison": "Liaison"}
+NAME_PREFIX = {"king": "Supervisor", "worker": "Bee", "review": "Reviewer", "liaison": "Liaison",
+               "native": "Subagent"}
+PROVIDER = {"codex": "Codex", "gravity": "Antigravity", "cage": "Claude Cage", "local": "本地模型",
+            "dsh": "DeepSeek Harness", "peer": "实时接入"}
+HOME = Path(os.environ.get("SWARM_STUDIO_HOME", "~/.local/share/swarm-studio")).expanduser()
+
+
+def stamp():
+    return time.time_ns() // 1_000_000
+
+
+def uid():
+    return secrets.token_hex(6)
+
+
+def check(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def workspace(value):
+    check(isinstance(value, str) and os.path.isabs(value), "请先选择本机项目文件夹。")
+    directory = Path(value).resolve(strict=True)
+    check(directory.is_dir(), "项目文件夹已移动或无法读取。")
+    check(directory not in (Path("/"), Path.home()) and directory not in Path.home().parents,
+          "请选取具体项目，不要共享整个磁盘或个人主目录。")
+    check(not HOME.resolve().is_relative_to(directory) and not directory.is_relative_to(HOME.resolve()),
+          "请选择不包含 Swarm 本地数据的项目目录。")
+    return str(directory)
+
+
+def clean(value, maximum=5000):
+    """Keep public replies readable, mask a few common secrets before retention."""
+    text = str(value or "").replace("\0", "")[:maximum]
+    text = re.sub(r"(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*[\"']?)[^\s\"'<>]{6,}", r"\1[已隐藏]", text)
+    return re.sub(r"\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-zA-Z0-9_-]{15,}", "[已隐藏]", text)
+
+
+def checked(value, limit=12000, hint="消息"):
+    check(isinstance(value, str) and value.strip(), f"{hint}不能为空。")
+    check(len(value) <= limit and "\0" not in value, f"{hint}最多 {limit} 字。")
+    return value.strip()
+
+
+def human_name(value):
+    name = unicodedata.normalize("NFC", checked(value, 26, "成员名"))
+    check(not any(unicodedata.category(c).startswith("C") for c in name), "成员名不支持控制字符。")
+    return name
+
+
+def bee(name, role, style, provider="codex", **extra):
+    return dict(id=uid(), name=name, role=role, style=style, provider=provider, model="", session="",
+                parent="", write=False, duty="", enabled=True, attached=False) | extra
+
+
+def next_name(role, members):
+    prefix = NAME_PREFIX[role]
+    used = {b["name"].casefold() for b in members}
+    return next(f"{prefix}{i}" for i in range(1,len(used)+2) if f"{prefix}{i}".casefold() not in used)
+
+
+def preset(mixed=False):
+    providers = ("codex","codex","cage","gravity") if mixed else ("codex",)*4
+    return [bee(NAME_PREFIX[role]+"1", role, style, p, autoName=True)
+            for role, style, p in zip(ROLE, (2,1,3,4), providers)]
+
+
+def private_folder(directory):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check(not directory.is_symlink() and directory.stat().st_uid == os.getuid(), "本机数据目录所有者异常。")
+    if directory.stat().st_mode & 0o077:
+        directory.chmod(0o700)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def atomic(path, data):
+    private_folder(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False, encoding="utf8") as f:
+        try:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            f.flush()
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+class Store:
+    def __init__(self, directory=HOME):
+        self.directory = Path(directory)
+        private_folder(self.directory)
+        self.groups = self.directory / "projects"
+        private_folder(self.groups)
+
+    def path(self, root):
+        return self.groups / (digest(root) + ".json")
+
+    def load(self, root):
+        path = self.path(root)
+        state = {"schema": 1, "path": root, "bees": preset(True), "messages": [], "events": [],
+                 "runs": [], "peers": {}, "children": [], "reports": {}, "trust": False,
+                 "positions": {}, "transfers": []}
+        if root and path.exists():
+            data = json.loads(path.read_text(encoding="utf8"))
+            check(data["schema"] == 1 and data["path"] == root, "工作区版本或路径不匹配，未覆盖记录。")
+            state.update(data)
+            # Approval and software observers must not silently persist across relaunch.
+            state["trust"] = False
+            state["reports"] = {p:q for p,q in state["reports"].items()
+                                if p in ("codex", "cage", "gravity") and q.get("limitUntil", 0) > stamp()}
+            for msg in state["messages"]:
+                if msg.get("delivery") in ("等待确认", "已排队", "处理中", "已加入队列", "等待外部回复"):
+                    msg["delivery"] = "中断，未重发"
+            for flow in state["runs"]:
+                if flow["status"] in ("running", "paused", "waiting"):
+                    flow.update(status="stopped", end=stamp(), summary="上次运行未完成，未自动重发。")
+                    for step in [*flow.get("participants", {}).values(), *flow.get("steps", ())]:
+                        if step.get("status") in ("running", "waiting"):
+                            step.update(status="stopped", end=flow["end"])
+            for child in state["children"]:
+                if child["status"] in ("running", "waiting"):
+                    child["status"] = "stopped"
+        return state
+
+    def save(self, state):
+        if state["path"]:
+            atomic(self.path(state["path"]), state)
+

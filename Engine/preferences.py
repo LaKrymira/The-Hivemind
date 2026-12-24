@@ -1,0 +1,269 @@
+"""Machine preferences. Model credentials never enter the project or WebKit state."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import re
+
+from adapters import local, dsh
+from common import PROVIDER, check, clean, stamp
+from roster import normalize_sources, SOURCES
+from sources import SourceSelection
+
+EXTRA = ("local", "dsh")
+RUNTIME = "dsh-0.3.0-rc.4"
+DEFAULT_BASE = local.DEFAULT_BASE
+DEFAULT_DSH = dsh.DEFAULT_MODEL
+
+
+def settings_for(name, raw, *, require_model=False):
+    check(type(raw) is dict, "请检查模型设置。")
+    enabled = raw.get("enabled") is True
+    model = raw.get("model", "")
+    check(isinstance(model, str), "模型 ID 无效。")
+    model = model.strip()
+    if name == "local":
+        base = raw.get("baseURL", DEFAULT_BASE)
+        check(isinstance(base, str), "本地地址无效。")
+        values = dict(enabled=enabled, model=model, baseURL=local.validate_base(base.strip()),
+                      context=raw.get("context", 0))
+        local.validate_settings(values, require_model=enabled and require_model)
+        return values
+    check(name == "dsh", "不支持此模型来源。")
+    path = raw.get("path", "")
+    check(isinstance(path, str) and len(path) <= 1024 and not re.search(r"[\x00-\x1f]", path),
+          "请填写 dsh 的绝对路径，或留空自动查找。")
+    path = path.strip()
+    check(not path or (Path(path).is_absolute() and Path(path).name in ("dsh", "bin.js")),
+          "请填写 dsh 或官方包中 lib/bin.js 的绝对路径。")
+    check(not model or dsh.valid_model(model), "请检查 DeepSeek 模型 ID。")
+    return dict(enabled=enabled, model=model, path=path)
+
+
+def validated(raw, *, saving=False):
+    check(type(raw) is dict, "设置格式无效。")
+    color = raw.get("accent", "honey")
+    check(color in ("honey", "mint", "iris"), "请选择强调色。")
+    for key in ("supervisorOnly", "privateMode", "compact"):
+        check(key not in raw or type(raw[key]) is bool, "开关值无效。")
+    sources = normalize_sources(raw["sources"]) if "sources" in raw else None
+    return dict(sources=sources, supervisorOnly=raw.get("supervisorOnly", True),
+                privateMode=raw.get("privateMode", False), compact=raw.get("compact", False), accent=color,
+                **{k:settings_for(k, raw.get(k, {}), require_model=saving) for k in EXTRA})
+
+
+def find_runtime(directory, requested=""):
+    """Resolve only the official npm layout, never an executable from a workspace PATH."""
+    bins = [Path.home()/".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
+    pinned = directory / "runtimes" / RUNTIME / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+    candidates = [Path(requested)] if requested else [pinned, *(b/"dsh" for b in bins)]
+    for candidate in candidates:
+        try:
+            executable = candidate.resolve(strict=True)
+            if executable.parts[-2:] != ("lib", "bin.js") or not executable.is_file():
+                continue
+            package = executable.parent.parent
+            meta = json.loads((package/"package.json").read_text("utf8"))
+            if meta.get("name") != "@deepseek-ai/dsh" or not isinstance(meta.get("version"), str):
+                continue
+            node = next((b/"node" for b in bins if (b/"node").is_file() and os.access(b/"node", os.X_OK)), None)
+            if node:
+                return dict(path=str(executable), node=str(node.resolve()), version=clean(meta["version"], 40))
+        except (OSError, ValueError, RuntimeError, AttributeError):
+            continue
+    return {}
+
+
+class Preferences(SourceSelection):
+    def load_preferences(self):
+        self.pending_workspace = None
+        self.provider_epoch = dict.fromkeys(SOURCES, 0)
+        self.launch_key = ""
+        self.preference_file = self.store.directory / "preferences.json"
+        self.keys = {}
+        self.model_lists = {}
+        self.preference_error = ""
+        try:
+            self.preferences = validated(json.loads(self.preference_file.read_text("utf8")))
+        except FileNotFoundError:
+            self.preferences = validated({})
+        except (ValueError, OSError, local.LocalError):
+            # A damaged file must not silently disable a previously selected privacy boundary.
+            self.preferences = validated(dict(privateMode=True))
+            self.preference_error = "设置文件无法读取，已临时限制为私密协作。请检查并重新保存。"
+        if self.preferences.get("sources"):
+            for name in EXTRA:
+                self.preferences[name]["enabled"] = name in self.selected_sources
+        self.runtime_info = self.runtime_for(self.preferences)
+
+    def runtime_for(self, prefs):
+        if prefs["dsh"]["enabled"] and prefs.get("sources"):
+            return find_runtime(self.store.directory, prefs["dsh"]["path"])
+        return {}
+
+    def can_use_launch_key(self):
+        default = self.store.directory / "runtimes" / RUNTIME / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+        return (not self.preferences["dsh"]["path"] and self.destination("dsh") == str(default.resolve())
+                and default.is_file())
+
+    @property
+    def supervisor_only(self):
+        return self.preferences["supervisorOnly"]
+
+    @property
+    def private_mode(self):
+        return self.preferences["privateMode"]
+
+    def public_preferences(self):
+        return {**self.preferences, "error":self.preference_error, "sources":list(self.selected_sources),
+                "needsSetup":self.needs_setup,
+                "credentials":{name:bool(self.key_for(name)) for name in EXTRA},
+                "dshPath":self.runtime_info.get("path",""), "dshVersion":self.runtime_info.get("version", "")}
+
+    def destination(self, name, config=None):
+        config = self.preferences[name] if config is None else config
+        if name == "local":
+            return config["baseURL"]
+        if config["path"] == self.preferences[name]["path"]:
+            return self.runtime_info.get("path", "")
+        return find_runtime(self.store.directory, config["path"]).get("path", "")
+
+    def key_for(self, name, config=None):
+        if name not in self.keys:
+            return ""
+        destination, value = self.keys[name]
+        return value if destination and self.destination(name, config) == destination else ""
+
+    def policy_issue(self, b):
+        name = b["provider"]
+        if not self.selected_member(b):
+            return f"{PROVIDER.get(name, '此来源')} 未接入，请从接入清单中勾选或更换成员。"
+        if self.private_mode:
+            if name == "gravity":
+                return "Antigravity 暂无临时会话，已在临时协作中排除。"
+            if b.get("attached") or name not in ("codex", "cage", *EXTRA):
+                return "临时协作不会向已绑定的客户端或外部成员发送消息。"
+        if name not in EXTRA:
+            return ""
+        config = self.preferences[name]
+        if not config["enabled"]:
+            return f"请在个性化设置中启用{PROVIDER[name]}。"
+        if b.get("session") or b.get("attached") or b.get("write"):
+            return "文字模型不能绑定会话或获得文件写入权，请重新保存成员。"
+        if name == "dsh":
+            if not self.runtime_info:
+                return "找不到官方 dsh 与 Node.js，请在设置中检查路径。"
+            if not self.key_for(name):
+                return dsh.MISSING_KEY
+        elif not (b.get("model") or config["model"]):
+            return "请先设置本地模型 ID。"
+        return ""
+
+    def with_settings(self, spec):
+        name = spec["provider"]
+        if name in EXTRA:
+            issue = self.policy_issue(spec)
+            check(not issue, issue)
+            cfg = dict(self.preferences[name])
+            if name == "dsh":
+                cfg.update(self.runtime_info)
+            cfg["apiKey"] = self.key_for(name)
+            spec.update(settings=cfg, write=False, session="", attached=False)
+        return spec
+
+    def sync_extras(self):
+        for name in EXTRA:
+            cfg = self.preferences[name]
+            if not cfg["enabled"] or not self.source_enabled(name):
+                self.providers.pop(name, None)
+                continue
+            default = cfg["model"] or (DEFAULT_DSH if name == "dsh" else "")
+            ids = [default]
+            if name == "local":
+                ids.extend(self.model_lists.get(cfg["baseURL"], ()))
+                detail = "本机文字推理 · " + cfg["baseURL"] + " · 发送时连接"
+            else:
+                ids.extend([DEFAULT_DSH, "deepseek-v4-pro"])
+                detail = "独立只读进程 · dsh " + self.runtime_info.get("version", "")
+            # A per-member model can make the local service usable even when the
+            # machine-wide default was left empty. Other members still need an ID.
+            explicit = next((b["model"] for b in self.bees if b["provider"] == "local"
+                             and b["enabled"] and b.get("model")), "") if name == "local" else ""
+            problem = self.policy_issue({"provider":name, "model":explicit})
+            if explicit and not default:
+                detail = "按成员指定模型 · " + cfg["baseURL"] + " · 发送时连接"
+            models = [{"id":"", "label":"默认 · " + default if default else "请在设置中指定模型"}]
+            models.extend({"id":i,"label":i} for i in dict.fromkeys(ids) if i)
+            self.providers[name] = dict(available=not problem, models=models, actions=[], defaultModel=default, sessions=[],
+                                        detail=problem or detail, checkedAt=stamp(), configured=True)
+
+
+    async def preference_command(self, action, params):
+        op = {"testPreferences":"test", "savePreferences":"save", "updateCredential":"credential"}[action]
+        name = params.get("provider") if op != "save" else ""
+        packet = dict(type="preferencesResult", operation=op, provider=name, ok=False,
+                      token=clean(params.get("token") or "", 48))
+        try:
+            if op == "test":
+                cfg = settings_for(name, params.get("settings"))
+                if name == "local":
+                    ids = await local.list_models(cfg | dict(apiKey=self.key_for(name, cfg)))
+                    self.model_lists = {cfg["baseURL"]:ids}
+                    self.sync_extras()
+                    self.changed(False)
+                    packet.update(models=ids, detail=f"服务已响应 · {len(ids)} 个可选模型" if ids
+                                  else "服务已响应，未列出模型。可以手动输入 ID。")
+                else:
+                    info = find_runtime(self.store.directory, cfg["path"])
+                    check(info, "未找到官方 @deepseek-ai/dsh 或 Node.js，请检查路径。")
+                    if cfg["path"] == self.preferences["dsh"]["path"]:
+                        self.runtime_info = info
+                        self.sync_extras()
+                        self.changed(False)
+                    packet.update(models=[DEFAULT_DSH, "deepseek-v4-pro"],
+                                  detail="已找到 dsh " + info["version"] + " 和 Node.js，未调用 API。")
+            else:
+                self.no_work()
+                check(not self.switching, "请等待工作间切换完成。")
+                if op == "save":
+                    new = validated(params.get("preferences"))
+                    selected = [n for n in self.selected_sources if n not in EXTRA or new[n]["enabled"]]
+                    selected.extend(n for n in EXTRA if new[n]["enabled"] and n not in selected)
+                    new["sources"] = normalize_sources(selected)
+                    runtime = self.runtime_for(new)
+                    if new["dsh"]["enabled"] and new["dsh"]["path"]:
+                        check(runtime, "找不到官方 dsh 或 Node.js。请在 DeepSeek Harness 中检查路径。")
+                    await self.apply_settings(new, runtime)
+                    changed = []
+                    packet["detail"] = "本机设置已保存。"
+                else:
+                    check(name in EXTRA, "不支持此凭据来源。")
+                    check(self.preferences[name]["enabled"], "请先启用模型来源并保存设置。")
+                    destination = self.destination(name)
+                    check(destination and params.get("destination") == destination,
+                          "连接信息已改变，请保存后重新录入。")
+                    value = params.get("value", "")
+                    check(isinstance(value, str) and len(value) <= 1024 and
+                          all(32 < ord(c) < 127 for c in value), "密钥格式无效。")
+                    if value:
+                        self.keys[name] = (destination, value)
+                    else:
+                        self.keys.pop(name, None)
+                    changed = [name]
+                    packet["detail"] = "仅本次启动有效。" if value else "本次密钥已移除。"
+                self.sync_extras()
+                self.configuring = True
+                try:
+                    await asyncio.gather(*(self.release(b["id"]) for b in self.bees if
+                        b["provider"] in changed and not b.get("attached") and b["id"] in self.adapters))
+                finally:
+                    self.configuring = False
+                packet["preferences"] = self.public_preferences()
+                self.flush()
+            packet["ok"] = True
+        except (ValueError, local.LocalError) as exc:
+            packet["detail"] = clean(exc, 220)
+        except Exception:
+            packet["detail"] = "操作未完成，请检查本机设置和文件权限。"
+        self.send(packet)
+

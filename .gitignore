@@ -1,0 +1,15 @@
+build/
+__pycache__/
+.DS_Store
+*.pyc
+
+# Machine-local credentials, virtual environments and optional runtimes
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+.venv/
+node_modules/
+.swarm-studio/

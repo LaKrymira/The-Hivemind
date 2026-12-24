@@ -1,0 +1,484 @@
+'use strict';
+// World coordinates stay independent of zoom and the native window's position.
+const board={
+ nodes:new Map(), links:new Map(), auto:new Map(), points:{}, pending:null,
+ history:[], bounds:null, gesture:null, frame:0, ghost:null, modelKey:'', spotlight:'',
+};
+const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
+const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
+const rounded=value=>Math.round(value*100)/100;
+const insideWorld=val=>rounded(clamp(val,-24000,24000));
+const stationSlot=c=>c.slot||('local-child-'+S.children.indexOf(c));
+function resetBoard(){
+ stopGesture(true);
+ clearFlights();
+ for(const n of board.nodes.values())n.el.remove();
+ $('wires').replaceChildren();
+ board.nodes.clear();board.links.clear();board.auto.clear();board.history=[];
+ board.pending=null;board.bounds=null;board.modelKey='';board.points={};board.spotlight='';
+ ui.fit=true;ui.scale=1;ui.x=ui.y=0;ui.hidePanel=false;
+}
+function absorbPositions(data){
+ const incoming=data.positions||{};
+ if(board.pending){
+  // Ignore older state packets while a position is in transit.
+  if(!Object.keys(board.pending).every(k=>JSON.stringify(incoming[k]||null)===JSON.stringify(board.pending[k]))){
+    return;
+  }
+  board.pending=null;
+ }
+ board.points={...incoming};
+}
+function commitPositions(changes,reset=false,remember=true){
+ if(!S.root)return;
+ if(remember){
+  board.history.push({...board.points});
+  if(board.history.length>50)board.history.shift();
+ }
+ const target=reset?{}:{...board.points};
+ for(const [k,p] of Object.entries(changes))if(p)target[k]=p;else delete target[k];
+ const need=reset?Object.fromEntries(Object.keys({...board.points,...board.pending}).map(k=>[k,null])):{...board.pending};
+ board.pending=Object.assign(need,changes);board.points=target;
+ post('layout',{points:changes,reset});
+}
+function undoMove(){
+ if(!board.history.length||!S.root)return;
+ const eligible=new Set(['folder',...S.bees.map(b=>b.id),...S.children.map(stationSlot)]);
+ const old=Object.fromEntries(Object.entries(board.history.pop()).filter(([k])=>eligible.has(k)));
+ commitPositions(old,true,false);
+ graph();
+}
+function arrangeBoard(){
+ if(!S.root)return;
+ if(Object.keys(board.points).length)commitPositions({},true);
+ board.auto.clear();board.modelKey='';
+ ui.fit=true;ui.x=ui.y=0;graph();
+}
+function worldPoint(x,y){
+ const r=$('view').getBoundingClientRect();
+ return [insideWorld((x-r.left-ui.ox)/ui.factor),insideWorld((y-r.top-ui.oy)/ui.factor)];
+}
+function vacant(point,taken,small=false){
+ const fits=([x,y])=>!taken.some(o=>Math.abs(x-o.x)<(small?88:98)+o.w/2+10
+                            &&Math.abs(y-o.y)<(small?53:73)+o.h/2+12);
+ if(fits(point))return point;
+ // Search short rings first and keep each branch near its parent.
+ const [px,py]=point;
+ for(let ring=1;ring<=20;ring++){
+  for(let j=0;j<ring*8;j++){
+   const a=j*Math.PI/(4*ring)+(py>0?Math.PI/2:-Math.PI/2);
+   const candidate=[insideWorld(px+Math.round(230*ring*Math.cos(a))),
+                    insideWorld(py+Math.round((small?149:182)*ring*Math.sin(a)))];
+   if(fits(candidate))return candidate;
+  }
+ }
+ return point;
+}
+const labelUnits=value=>Array.from(value||'').reduce((n,c)=>n+(c.charCodeAt(0)<128?1:2),0);
+function stationSize(name,small=false){
+ const units=labelUnits(name),wide=units>(small?12:14);
+ return {wide,w:wide?(small?214:240):(small?172:192),h:(small?112:154)+(units>22?22:0)};
+}
+function nodePlan(){
+ const length=labelUnits(pathName(S.root));
+ const list=[{key:'folder',hub:true,w:length>20?224:162,h:132+(length>26?20:0)}];
+ const homes={king:[-258,-111],worker:[258,-111],review:[258,111],liaison:[-258,111]};
+ const stages=columns(true);
+ const top=stages.flatMap(c=>c.rows);
+ const chief=top.find(b=>b.role==='king');
+ // A three-member team with two direct reports fits better as a fork.
+ if(chief&&top.length===3&&top.filter(b=>b.parent===chief.id).length===2){
+   const reports=top.filter(b=>b!==chief);
+   homes.king=[-274,0];
+   if(reports[0].role!==reports[1].role){
+     homes[reports[0].role]=[274,-115];homes[reports[1].role]=[274,115];
+   }
+ }
+ const links=[];
+ for(const col of stages){
+  col.rows.forEach((b,i)=>{
+   let children=branchRows(b,true).slice(1);
+   list.push({key:b.id,b,count:children.length,home:i?null:homes[col.role],...stationSize(b.name)});
+   links.push(['folder',b.id,'access']);
+  });
+ }
+ const run=S.swarming&&S.runs[0];
+ if(run?.mode==='auto'){
+  const work=new Map((run.steps||[]).map(s=>[s.id,s.member]));
+  for(const s of run.steps||[]){
+   const sources=s.after.length?s.after.map(k=>work.get(k)):[run.leader];
+   for(const from of sources)if(from&&from!==s.member)links.push([from,s.member,'step']);
+  }
+ }else if(!run&&top.some(b=>b.parent)){
+  for(const b of top)if(b.parent)links.push([b.parent,b.id,'step']);
+ }else{
+  for(let i=1;i<stages.length;i++){
+   const prev=stages[i-1].rows,now=stages[i].rows;
+   for(let j=0;j<Math.max(now.length,prev.length);j++)
+    links.push([prev[j%prev.length].id,now[j%now.length].id,'step']);
+  }
+ }
+ for(const entry of list.slice(1)){
+  const owner=entry.b;
+  if(!entry.count||ui.childClosed.has(owner.id))continue;
+  const parents=[owner.id];
+  for(const {b,native,depth} of branchRows(owner,true).slice(1)){
+   const key=native?stationSlot(b):b.id;
+   const parent=parents[depth-1]||owner.id;
+   parents[depth]=key;
+   list.push({key,b,native,small:true,parent,...stationSize(b.name,true)});
+   links.push([parent,key,'branch']);
+   if(!native&&working(b))links.push(['folder',key,'access']);
+  }
+ }
+ const used=[],byKey=new Map(),placed=new Map();
+ // Reserve saved positions for nodes that are restored after a relaunch.
+ const occupied=list.filter(n=>board.points[n.key]).map(n=>({...n,x:board.points[n.key][0],y:board.points[n.key][1]}));
+ const order=[...list].sort((a,b)=>(a.hub?-2:a.home?-1:0)-(b.hub?-2:b.home?-1:0));
+ const allowed=new Set(['folder',...S.bees.map(b=>b.id),...S.children.map(stationSlot)]);
+ for(const k of board.auto.keys())if(!allowed.has(k))board.auto.delete(k);
+ for(const n of order){
+  const parent=byKey.get(n.parent);
+  let spot=board.auto.get(n.key);
+  if(!spot){
+   const side=parent&&parent.x<0?-1:1;
+   const index=placed.get(n.parent)||0;
+   const y=parent&&parent.y>0?1:-1;
+   const near=parent?[parent.x+side*(parent.small?198:232),parent.y+y*(20-index*135)]:[0,index%2?171:-171];
+   if(!n.home&&!n.hub)placed.set(n.parent,index+1);
+   spot=n.hub?[0,0]:n.home||vacant(near,[...used,...occupied.filter(o=>o.key!==n.key)],n.small);
+   board.auto.set(n.key,spot);
+  }
+  [n.x,n.y]=board.points[n.key]||spot;
+  if(board.gesture?.key===n.key&&board.gesture.moved)[n.x,n.y]=board.gesture.point;
+  byKey.set(n.key,n);used.push(n);
+ }
+ return {list,links};
+}
+function folderPixel(){
+ // Hand-drawn open folder, stacked paper and a small honeycomb emblem.
+ return `<svg class="folderPixel" viewBox="0 0 44 37" shape-rendering="crispEdges" aria-hidden="true">
+  <path fill="#493239" d="M3 7h1V6h12v1h2v2h18v1h2v2h1v4h3v1h1v5h-1v4h-1v4h-1v3h-2v1H5v-1H3v-2H2V8h1z"/>
+  <path fill="#efa133" d="M4 8h11v1h2v2h18v1h2v13H5V10H4z"/><path fill="#ffd966" d="M4 8h11v1h2v2h13v1H7v15H4z"/>
+  <path fill="#6b4450" d="M8 6h6V3h16v1h2v2h2v2h1v11H8z"/><path fill="#d0d2e1" d="M9 7h21v12H9z"/>
+  <path fill="#fffdf3" d="M15 4h14v4h5v11H15z"/><path fill="#c6cbdf" d="M30 5h1v2h2v1h-3z"/>
+  <path fill="#ababc7" d="M18 8h7v1h-7zm0 3h13v1H18zm0 3h8v1h-8z"/>
+  <path fill="#493239" d="M6 15h16v1h2v1h17v3H5v11H4V19h1v-3h1z"/>
+  <path fill="#e89524" d="M7 17h14v1h2v1h18v3h-1v4h-1v4h-1v2H6v-2H5v-5h1v-5h1z"/>
+  <path fill="#ffc74a" d="M7 17h14v1h2v1h18v2h-1v3h-1v4h-1v2H6v-5h1z"/>
+  <path fill="#ffeb8d" d="M7 17h14v1h2v1h18v1H22v-1H8v4H7z"/>
+  <path fill="#fff3b5" d="M20 23h2v-1h3v1h2v5h-2v1h-3v-1h-2z"/><path fill="#efa12b" d="M22 24h3v3h-3z"/>
+  <path fill="#ffefb2" d="M9 27h1v2H9zm2 0h1v2h-1z"/>
+ </svg>`;
+}
+function station(n){
+ if(n.hub){
+  const name=S.root?pathName(S.root):'选择工作间';
+  const dated=labelUnits(name)>26&&name.match(/^(.+)([_-]\d{8})$/u);
+  const label=dated?h(dated[1])+'<span class="hubDate">'+h(dated[2])+'</span>':h(name);
+  return `<button data-act="${S.root?'workspace':'choose'}" class="face hubFace" data-move title="${h(S.root||'打开项目文件夹')}">
+  <span class="folderArt">${folderPixel()}</span><span class="hubName">${label}</span>
+  <span class="hubStatus">${dot(S.fs?'done':'waiting')}${!S.root?'尚未共享':S.fsPending?'正在连接文件事件':S.fs?'共享文件夹':'文件监测未连接'}</span></button>`;
+ }
+ const {b,small,native}=n;
+ const owner=native?find(b.owner):b;
+ const id=native?S.children.indexOf(b):b.id;
+ const s=activityOf(b);
+ const role=native?'Subagent':roles[b.role];
+ const visitor=native?'原生 · '+title(b.owner):provider(b);
+ const childTotal=n.count||0;
+ const titleText=[b.name,role,visitor,native?'':labelOf(b),s.text,
+                  lastOutcome(b),b.write?'可修改文件':'',b.summary||''].filter(Boolean).join(' · ');
+ const sleep=s.kind==='sleep', hasResult=b.status==='done'&&sleep;
+ const style=native?(owner?.style??0):b.role==='king'?-1:b.style;
+ const icon=sleep?ico('sleep',11):s.kind==='error'?ico('failed',12):dot(s.kind);
+ return `<button class="face" data-act="${native?'child':'select'}" data-id="${h(id)}" data-move title="${h(titleText)}" aria-label="${h(titleText)}">
+   <span class="perch">
+    <span class="halo"></span>
+    <span class="sprite">${bee(style,s.kind)}</span>
+    ${sleep?'<span class="zzz" aria-hidden="true">z<sup>Z</sup></span>':s.kind==='running'?'<span class="spark"></span>':''}
+    ${hasResult?`<span class="finished" title="上一轮已完成">${ico('check',11)}</span>`:''}
+   </span>
+   <span class="plate">
+     <span class="identity"><b>${h(b.name)}</b><span class="condition ${s.kind}">${icon}${h(s.text)}</span></span>
+     <span class="job"><span class="roleName">${h(role)}</span><i></i>${!native?badge(owner,13):''}<span class="clip">${h(visitor)}</span>${b.write?ico('edit',11):b.observing?ico('broadcast',12):''}</span>
+   </span>
+  </button>
+  ${!native?`<div class="nodeActions">
+   ${btn('sub',ico('plus',15),b.id,'icon nodePlus','给 '+b.name+' 添加 Subagent',S.busy||S.configuring)}
+   ${ib('beeMenu','dots','成员操作',b.id,'nodeMenu',15)}</div>`:''}
+  ${childTotal?btn('foldChild',ico('branch',12)+childTotal+ico(ui.childClosed.has(b.id)?'chevron':'fold',11),b.id,'foldChild',(ui.childClosed.has(b.id)?'展开':'收起')+'Subagent'):''}`;
+}
+function graph(){
+ if(!$('view').clientWidth)return;
+ const {list,links}=nodePlan();
+ const keys=new Set(list.map(n=>n.key));
+ for(const [key,node] of board.nodes){
+  if(!keys.has(key)){node.el.remove();board.nodes.delete(key)}
+ }
+ for(const n of list){
+   let el=board.nodes.get(n.key)?.el;
+   if(!el){
+    el=document.createElement('div');el.dataset.node=n.key;
+    const phase=Array.from(n.key).reduce((v,k)=>(v*31+k.charCodeAt(0))%431,0);
+    el.style.setProperty('--beeDelay',(-phase/100).toFixed(2)+'s');
+    $('cast').append(el);
+   }
+   n.el=el;
+   const b=n.b,role=n.native?find(b.owner)?.role:b?.role;
+   el.style.width=n.w+'px';el.style.height=n.h+'px';
+   const act=b?activityOf(b).kind:'';
+   el.style.setProperty('--tint',roleColors[role]||roleColors.king);
+   const cls=['station',n.hub?'hub':n.small?'smallCard':'card',n.native?'native':'',n.wide?'wideName':'',role||'',act,
+              n.key===ui.selected?'chosen':'',board.gesture?.key===n.key&&board.gesture.moved?'moving':''].filter(Boolean).join(' ');
+   if(el.className!==cls)el.className=cls;
+   if(!n.small&&!n.hub)el.dataset.card=n.key;
+   else delete el.dataset.card;
+   // Keep the same element and focus across engine events. Tokens never rebuild a sprite.
+   const markup=station(n);
+   if(el._markup!==markup){
+     const action=el.contains(document.activeElement)?document.activeElement?.dataset.act:null;
+     el.innerHTML=markup;el._markup=markup;
+     if(action)el.querySelector('[data-act="'+action+'"]')?.focus({preventScroll:true});
+   }
+   board.nodes.set(n.key,n);
+   placeNode(n);
+ }
+ const wanted=new Set();
+ for(const [a,b,kind] of links){
+  const key=[a,b,kind].join('/');
+  wanted.add(key);
+  if(!board.links.has(key)){
+    const el=document.createElementNS('http://www.w3.org/2000/svg','g');
+    el.innerHTML='<path class="route"/><path class="pointer"/>';
+    $('wires').append(el);
+    board.links.set(key,{a,b,kind,el});
+  }
+ }
+ for(const [key,link] of board.links){
+   if(!wanted.has(key)){link.el.remove();board.links.delete(key)}
+ }
+ updateLinks();
+ const model=[...keys].join('|');
+ if(!board.gesture&&model!==board.modelKey&&ui.justAdded){ui.fit=true;ui.x=ui.y=0;ui.justAdded=false}
+ board.modelKey=model;
+ positionGraph();
+ if(board.spotlight){
+   const node=board.nodes.get(board.spotlight);
+   if(node){revealNode(node);board.spotlight=''}
+ }
+}
+function placeNode(n){
+ n.el.style.transform=`translate3d(${n.x}px,${n.y}px,0) translate(-50%,-50%)`;
+}
+
+
+function course(n,m,kind='step'){
+ const anchor=q=>[q.x,q.y-(q.hub?20:q.small?23:27)];
+ const [x,y]=anchor(n),[X,Y]=anchor(m),dx=X-x,dy=Y-y;
+ const sx=dx<0?-1:1,sy=dy<0?-1:1;
+ const horizontal=Math.abs(dx)>.62*Math.abs(dy);
+ const radius=t=>t.hub?45:t.small?36:50;
+ const side=(x+X<0?-1:1);
+ let x1,y1,x2,y2,cx,cy,cX,cY;
+ if(horizontal){
+   x1=x+sx*radius(n);y1=y;x2=X-sx*radius(m);y2=Y;
+   let bend=kind==='step'&&Math.abs(dy)<80?(y+Y<0?-30:30):0,control=.48;
+   const hub=board.nodes.get('folder');
+   if(kind==='step'&&hub&&Math.min(x1,x2)<hub.x-55&&Math.max(x1,x2)>hub.x+55){
+    // Keep the arrow and the animated handoff out of the folder's label.
+    const mid=(y+Y)/2,sign=mid<hub.y-20?-1:1;
+    const clear=hub.h/2+53;
+    if(Math.abs(mid-hub.y)<clear){bend=(hub.y+sign*clear-mid)*4/3;control=.19}
+   }
+   cx=x1+(x2-x1)*control;cy=y1+bend;cX=x2-(x2-x1)*control;cY=y2+bend;
+ }else if(kind==='step'||kind==='branch'){
+   x1=x+side*radius(n);y1=y;x2=X+side*radius(m);y2=Y;
+   cx=cX=(side<0?Math.min(x,X):Math.max(x,X))+side*(kind==='step'?139:122);cy=y;cY=Y;
+ }else{
+   x1=x;y1=y+sy*36;x2=X;y2=Y-sy*38;
+   cx=x;cX=X;cy=cY=(y1+y2)/2;
+ }
+ const path=`M${x1} ${y1} C${cx} ${cy} ${cX} ${cY} ${x2} ${y2}`;
+ return {path,at:t=>{
+   const r=1-t;
+   return [r*r*r*x1+3*r*r*t*cx+3*r*t*t*cX+t*t*t*x2,
+           r*r*r*y1+3*r*r*t*cy+3*r*t*t*cY+t*t*t*y2];
+ }};
+}
+function updateLinks(only=''){
+ if(flights.still&&!flights.paused)for(const f of flights.active.values())paintFlight(f,.5);
+ for(const {a,b,kind,el} of board.links.values()){
+   if(only&&a!==only&&b!==only&&!(only==='folder'&&kind==='step'))continue;
+   const from=board.nodes.get(a),to=board.nodes.get(b);
+   if(!from||!to)continue;
+   const c=course(from,to,kind),active=to.b&&working(to.b);
+   const key=[c.path,active,to.b?.role,ui.selected===b].join('|');
+   if(el._shape===key)continue;
+   el._shape=key;
+   el.style.setProperty('--wire',roleColors[to.b?.role]||'#947557');
+   el.setAttribute('class',kind+(active?' active':'')+(b===ui.selected?' picked':''));
+   el.firstElementChild.setAttribute('d',c.path);
+   if(kind==='step'){
+     const t=.54;
+     const [x,y]=c.at(t),[a1,b1]=c.at(t+.01);
+     const angle=Math.atan2(b1-y,a1-x)*180/Math.PI;
+     el.lastElementChild.setAttribute('d','M-4 -4.2 L1 0 L-4 4.2');
+     el.lastElementChild.setAttribute('transform',`translate(${x} ${y}) rotate(${angle})`);
+   }
+ }
+}
+function extents(){
+ let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+ for(const n of board.nodes.values()){
+   const gap=n.hub||n.small?8:31;
+   left=Math.min(left,n.x-n.w/2-gap);right=Math.max(right,n.x+n.w/2+gap);
+   top=Math.min(top,n.y-n.h/2-6);bottom=Math.max(bottom,n.y+n.h/2+(n.count?16:3));
+ }
+ if(!isFinite(left))return {left:-100,right:100,top:-100,bottom:100};
+ return {left,top,right,bottom};
+}
+function positionGraph(){
+ const v=$('view'),w=v.clientWidth,h=v.clientHeight;
+ if(!w||!h)return;
+ const bounds=board.bounds=extents();
+ const {left,top,right,bottom}=bounds;
+ const fit=Math.min(1.26,(w-12)/(right-left),(h-6)/(bottom-top));
+ ui.factor=ui.fit?Math.max(.005,fit):clamp(ui.scale,.005,2.4);
+ const f=ui.factor;
+ $('graph').classList.toggle('dense',f<.87);
+ if(ui.fit){
+  ui.x=-(left+right)*f/2;ui.y=-(bottom+top)*f/2;
+ }else if(!board.gesture?.key){
+  ui.x=clamp(ui.x,44-w/2-right*f,w/2-44-left*f);
+  ui.y=clamp(ui.y,44-h/2-bottom*f,h/2-44-top*f);
+ }
+ ui.ox=Math.round(w/2+ui.x);ui.oy=Math.round(h/2+ui.y);
+ $('graph').style.transform=`translate3d(${ui.ox}px,${ui.oy}px,0) scale(${f})`;
+ const pattern=document.querySelector('.pattern');
+ pattern.style.backgroundPosition=`${ui.ox%22}px ${ui.oy%22}px`;
+ dom('zoom',ib('zoomOut','minus','缩小')+btn('resetZoom',Math.round(f*100)+'%','','scale','原始大小')+ib('zoomIn','plus','放大')+'<div class="vr"></div>'+ib('fit','expand','适应画布'));
+ dom('arrange',ib('arrange','grid','自动排列并适应画布')+(board.history.length?ib('undo','undo','撤销上一次移动或排列'):''));
+}
+function revealNode(n){
+ const rect=$('view').getBoundingClientRect(),x=n.x*ui.factor+ui.ox,y=n.y*ui.factor+ui.oy;
+ if(Math.min(x,rect.width-x)<n.w/2*ui.factor||Math.min(y,rect.height-y)<n.h/2*ui.factor){
+  ui.fit=false;ui.scale=ui.factor;ui.x=-n.x*ui.factor;ui.y=-n.y*ui.factor;positionGraph();
+ }
+}
+function manualCamera(){ui.fit=false;ui.scale=ui.factor||1}
+function zoomBy(factor,x=0,y=0){
+ if(board.gesture)return;
+ const old=ui.factor||1, next=clamp(old*factor,.005,2.4);
+ ui.fit=false;ui.scale=next;
+ ui.x=x+(ui.x-x)*next/old;ui.y=y+(ui.y-y)*next/old;
+ positionGraph();
+}
+function zoomAt(e,factor){
+ const bounds=$('view').getBoundingClientRect();
+ zoomBy(factor,e.clientX-bounds.left-bounds.width/2,e.clientY-bounds.top-bounds.height/2);
+}
+function drawGesture(){
+ const drag=board.gesture;
+ board.frame=0;
+ if(!drag?.moved)return;
+ if(!drag.key){
+  ui.x=drag.startX+drag.dx;ui.y=drag.startY+drag.dy;positionGraph();return;
+ }
+ const n=board.nodes.get(drag.key);
+ if(!n)return;
+ [n.x,n.y]=drag.point;
+ placeNode(n);updateLinks(drag.key);
+}
+function stopGesture(cancel=false){
+ const d=board.gesture;if(!d)return;
+ if(board.frame){cancelAnimationFrame(board.frame);drawGesture()}
+ board.gesture=null;
+ const v=$('view');
+ v.classList.remove('dragging');
+ if(d.moved){
+  skipClick=true;
+  if(!cancel&&d.key&&board.nodes.has(d.key)){
+    if(S.root)commitPositions({[d.key]:d.point});
+    else board.auto.set(d.key,d.point);
+  }
+  if(cancel)Object.assign(ui,d.camera);
+  graph();
+ }
+ if(v.hasPointerCapture?.(d.pointer))v.releasePointerCapture(d.pointer);
+}
+function moveGesture(e){
+ const d=board.gesture;
+ if(!d||d.pointer!==e.pointerId)return;
+ d.dx=e.clientX-d.startClientX;d.dy=e.clientY-d.startClientY;
+ if(!d.moved){
+  if(Math.hypot(d.dx,d.dy)<4)return;
+  d.moved=true;manualCamera();
+  try{$('view').setPointerCapture(e.pointerId)}catch{}
+  $('view').classList.add('dragging');
+  board.nodes.get(d.key)?.el.classList.add('moving');
+ }
+ e.preventDefault();
+ if(d.key)d.point=[insideWorld(d.initial[0]+d.dx/d.scale),insideWorld(d.initial[1]+d.dy/d.scale)];
+ if(!board.frame)board.frame=requestAnimationFrame(drawGesture);
+}
+function keyboardMove(e){
+ const target=e.target.closest('[data-move]');
+ if(!target||!e.key.startsWith('Arrow')||board.gesture||ui.dialog)return;
+ const key=target.closest('[data-node]').dataset.node,n=board.nodes.get(key);
+ if(!n)return;
+ e.preventDefault();e.stopPropagation();manualCamera();
+ const step=e.shiftKey?24:6;
+ const point=[insideWorld(n.x+step*(Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft'))),
+              insideWorld(n.y+step*(Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp')))];
+ if(S.root)commitPositions({[key]:point},false,!e.repeat);
+ else board.auto.set(key,point);
+ graph();revealNode(board.nodes.get(key));
+}
+function bindCanvas(){
+ const v=$('view');
+ v.addEventListener('pointerdown',e=>{
+  if(board.gesture||ui.dialog||e.button!==0)return;
+  const station=e.target.closest('[data-node]');
+  if(station&&!e.target.closest('[data-move]'))return;
+  const key=station?.dataset.node||'',node=board.nodes.get(key);
+  if(e.target.closest('button')&&!key)return;
+  board.gesture={key,pointer:e.pointerId,initial:node?[node.x,node.y]:null,moved:false,
+   startClientX:e.clientX,startClientY:e.clientY,startX:ui.x,startY:ui.y,scale:ui.factor,
+   camera:{x:ui.x,y:ui.y,scale:ui.scale,fit:ui.fit}};
+ });
+ document.addEventListener('pointermove',moveGesture);
+ document.addEventListener('pointerup',e=>{
+  if(board.gesture?.pointer!==e.pointerId)return;
+  if(board.gesture.moved)moveGesture(e);
+  stopGesture();
+ });
+ const lost=e=>{if(board.gesture?.pointer===e.pointerId)stopGesture(true)};
+ v.addEventListener('lostpointercapture',lost);document.addEventListener('pointercancel',lost);
+ window.addEventListener('blur',()=>stopGesture(true));
+ v.addEventListener('keydown',keyboardMove);
+ v.addEventListener('wheel',e=>{
+  e.preventDefault();
+  if(board.gesture)return;
+  if(e.ctrlKey||e.metaKey)return zoomAt(e,Math.exp(-e.deltaY*.007));
+  manualCamera();ui.x-=e.deltaX;ui.y-=e.deltaY;positionGraph();
+ },{passive:false});
+ let pinch=1;
+ v.addEventListener('gesturestart',e=>{e.preventDefault();pinch=1});
+ v.addEventListener('gesturechange',e=>{e.preventDefault();zoomAt(e,e.scale/pinch);pinch=e.scale});
+ v.addEventListener('gestureend',e=>{e.preventDefault();pinch=1});
+ for(const event of ['dblclick','contextmenu'])v.addEventListener(event,e=>{
+  const station=e.target.closest('[data-node]');
+  if(station){
+    if(event==='contextmenu'){
+     e.preventDefault();const t=station.querySelector('.nodeMenu');if(t)beeMenu(t,t.dataset.id);
+    }
+    return;
+  }
+  e.preventDefault();
+  if(ui.dialog||board.gesture?.moved||(skipClick&&e.detail>0))return;
+  openBee({x:e.clientX,y:e.clientY,point:worldPoint(e.clientX,e.clientY)});
+ });
+ new ResizeObserver(()=>{if(ui.seen&&ui.mode==='graph'&&!board.gesture)positionGraph()}).observe(v);
+}
+
