@@ -62,6 +62,8 @@ window.nativeCheck = {
         requireThat(!S.root && !S.relay && !Object.keys(S.providers).length, 'discovery before setup');
         requireThat(!S.bees.length&&!document.querySelector('#graph [data-card]'), 'team visible before selection');
         requireThat(S.preferences.supervisorOnly && $('sourceSave').disabled, 'defaults');
+        requireThat(S.appUpdate?.current && S.appUpdate.status==='idle' && !S.appUpdate.checkedAt,
+                    'release check ran before initial setup');
         requireThat(document.querySelectorAll('#srcList [data-source]').length===5,'five providers');
         for (const p of ['codex','gravity','cage'])click('[data-src-row="'+p+'"]');
         click('#sourceSave');
@@ -78,6 +80,21 @@ window.nativeCheck = {
         requireThat(S.preferences.sources.join(',')==='codex,gravity,cage','sources not retained');
         click('#preferences');click('#prefSupervisorOnly');click('[data-pref-act="save"]');
         await wait(()=>!ui.dialog && !S.preferences.supervisorOnly,'enable direct member chat for legacy scenarios');
+    },
+    async updates(current) {
+        await wait(()=>S.appUpdate?.available && !$('updateBadge').hidden, 'release badge');
+        requireThat(S.appUpdate.current === current && S.appUpdate.latest === '9.8.7', 'trusted version');
+        click('#updateBadge');
+        await wait(()=>$('prefPanel-updates') && !$('prefOpenRelease').hidden, 'release details');
+        click('#prefAutoUpdate');
+        await wait(()=>!S.appUpdate.automatic, 'native automatic check switch');
+        click('#prefCheckUpdate');
+        await wait(()=>S.appUpdate.latest === '9.8.8' && $('prefLatestVersion').textContent==='9.8.8',
+                   'native manual release check');
+        requireThat(!S.appUpdate.automatic && S.appUpdate.checkedAt>0, 'manual check changed preference');
+        click('#prefAutoUpdate');
+        await wait(()=>S.appUpdate.automatic, 'automatic checks restored');
+        dismiss();
     },
     async instruments() {
         requireThat($('instruments').getClientRects().length && S.metricsMode === 'open','missing usage bar');

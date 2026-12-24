@@ -34,6 +34,8 @@ function receive(packet){
    if(packet.value==='reset')taskActions.resetZoom();
    return;
  case 'openPreferences':if(!ui.dialog||['preferences','links'].includes(ui.dialog))openPreferences();else toast('请先完成当前操作');return;
+ case 'showUpdates':showUpdates();return;
+ case 'appUpdate':S.appUpdate=packet.appUpdate;refreshAppUpdate(true);return;
  case 'sourcesResult':sourcesResult(packet);return;
  case 'promoted':
    conversation.leader='';selectMember();toast('已更换主管 · '+(find(packet.id)?.name||'Supervisor'));return;
@@ -88,7 +90,7 @@ function receive(packet){
    }
    if(ui.right!=='chat'&&S.root===packet.root&&S.messages.at(-1)?.id!==packet.messages.at(-1)?.id)ui.unread++;
    if(!S.busy&&packet.busy&&ui.mode==='graph'&&!ui.folded&&ui.feed==='events')ui.feed='flow';
-   S=packet;absorbPositions(packet);applyPreferences(S.preferences);
+   S=packet;absorbPositions(packet);applyPreferences(S.preferences);refreshAppUpdate();
    if(supervised()&&ui.target!=='flow'&&ui.target!==supervisor()?.id)switchDraft('flow');
    if(conversation.follow&&!S.runs.some(r=>r.id===conversation.follow))conversation.follow='';
    if(!canLead(find(conversation.leader)))conversation.leader='';
@@ -104,6 +106,13 @@ function receive(packet){
  }
 }
 window.receive=receive;
+function showUpdates(){
+ if(ui.dialog&&ui.dialog!=='preferences')return toast('请先完成当前操作');
+ if(!S.appUpdate)return;
+ openPreferences('updates');
+ $('modalContent').scrollTop=0;
+ $('prefTab-updates').focus({preventScroll:true});
+}
 function closePop(){
  $('popover').hidden=true;ui.pop='';
 }
@@ -374,6 +383,7 @@ function runInfo(id){
  view.scrollTop=top;
 }
 const taskActions={
+ showUpdates,
  openBook:(_,id)=>openBook(id),editBook:editBook,saveBook:saveBook,
  cancelBook:cancelBook,revealBook:()=>post('revealBook',{id:currentBook.id}),
  sidebar:()=>{ui.hidePanel=!ui.hidePanel;header();if(!ui.hidePanel)rightPanel()},

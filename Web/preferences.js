@@ -8,7 +8,8 @@
  const TABS = [
   ['general', '协作与外观'],
   ['local', '本地模型'],
-  ['dsh', 'DeepSeek Harness']
+  ['dsh', 'DeepSeek Harness'],
+  ['updates', '软件更新']
  ];
  const LOCAL_PRESETS = [
   { id: 'ollama', label: 'Ollama', url: 'http://127.0.0.1:11434/v1' },
@@ -344,9 +345,88 @@
   </div>`;
  }
 
+ function renderUpdatesTab() {
+  return `<div class="prefStack" role="tabpanel" id="prefPanel-updates" aria-labelledby="prefTab-updates">
+   <div class="prefCard">
+    <div class="prefRow prefUpdateHead">
+     <strong><span>${bee(-1)}</span>The Hivemind</strong>
+     <button type="button" class="soft" id="prefCheckUpdate" data-pref-act="check-update">${iconSvg('retry',14)}<span></span></button>
+    </div>
+    <dl class="prefVersions">
+     <div><dt>当前版本</dt><dd id="prefCurrentVersion"></dd></div>
+     <div><dt id="prefLatestLabel"></dt><dd id="prefLatestVersion"></dd></div>
+     <div><dt>上次成功检查</dt><dd id="prefUpdateTime"></dd></div>
+    </dl>
+    <div class="prefRow prefUpdateResult">
+     <div id="prefUpdateStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+     <button type="button" class="soft" id="prefOpenRelease" data-pref-act="open-release" title="在浏览器中打开 GitHub 发布页" hidden>${iconSvg('web',14)}查看发布页</button>
+    </div>
+   </div>
+   <div class="prefCard">
+    <div class="prefRow">
+     <div class="prefRowText">
+      <label class="prefRowTitle" for="prefAutoUpdate">自动检查更新</label>
+      <div class="prefRowDesc" id="prefUpdateHelp">启动或回到前台时向 GitHub 查询新版本，成功后 24 小时内不再自动检查。<br>开关自动保存。发现新版时只提醒，不会自动下载或安装。</div>
+     </div>
+     ${renderSwitch('prefAutoUpdate', S.appUpdate?.automatic, '自动检查更新')}
+    </div>
+   </div>
+  </div>`;
+ }
+
+ // Update only the live values. A check may finish while a different form is being edited.
+ function refreshUpdateCard() {
+  const card = $('prefPanel-updates');
+  if (!card) return;
+  const u = S.appUpdate;
+  const checking = u?.status === 'checking', failed = u?.status === 'error';
+  const previous = u?.latest && (checking || failed);
+  const status = !u ? '版本信息暂不可用' : failed ? u.detail || '检查失败，请稍后重试。'
+   : checking ? '正在检查更新…' : u.available ? '有新版本可用'
+   : u.status === 'current' ? '已是最新稳定版' : u.status === 'ahead' ? '当前版本高于最新稳定版' : '尚未检查更新';
+  const toggle = $('prefAutoUpdate'), check = $('prefCheckUpdate');
+  toggle.checked = !!u?.automatic;
+  toggle.disabled = !u;
+  toggle.setAttribute('aria-describedby','prefUpdateHelp');
+  // aria-disabled keeps the keyboard focus on the same button during the request.
+  check.setAttribute('aria-disabled', String(!u || checking));
+  check.querySelector('span').textContent = checking ? '检查中…' : failed ? '重新检查' : '检查更新';
+  $('prefCurrentVersion').textContent = u?.current || '—';
+  $('prefLatestLabel').textContent = previous ? '上次查到的稳定版' : '最新稳定版';
+  $('prefLatestVersion').textContent = u?.latest || '—';
+  $('prefUpdateTime').textContent = at(u?.checkedAt, true) || '暂无记录';
+  $('prefOpenRelease').hidden = !u?.available;
+  const result = $('prefUpdateStatus');
+  result.dataset.status = u?.status || 'idle';
+  if (result.textContent !== status) result.textContent = status;
+ }
+
+ let lastUpdate;
+ function refreshAppUpdate(incremental = false) {
+  const u = S.appUpdate, badge = $('updateBadge');
+  // Full workbench snapshots repeat the same values. An explicit reply must
+  // still reconcile the switch when saving a new value fails.
+  if (!incremental && (u === lastUpdate || (u && lastUpdate &&
+   ['automatic','available','current','latest','status','checkedAt','detail'].every(k => u[k] === lastUpdate[k])))) return;
+  lastUpdate = u;
+  badge.hidden = !u?.available;
+  if (u?.available) {
+   dom('updateBadge', iconSvg('arrow',14) + '<span class="clip">新版 ' + escapeHtml(u.latest) + '</span>');
+   badge.title = (['checking','error'].includes(u.status) ? '上次发现新版 ' : '发现新版 ') + u.latest + ' · 查看软件更新';
+   badge.setAttribute('aria-label', badge.title);
+  }
+  if (ui.dialog !== 'preferences') return;
+  $('prefTab-updates').hidden = !u && state.tab !== 'updates';
+  refreshUpdateCard();
+ }
+
+ function canShowTab(id) {
+  return id !== 'updates' || !!S.appUpdate || (ui.dialog === 'preferences' && state.tab === 'updates');
+ }
+
  function renderTabs() {
   return `<div class="prefSegmented" role="tablist" aria-label="个性化设置分类">
-   ${TABS.map(([id, label]) => `<button type="button" class="prefSegBtn" role="tab" id="prefTab-${id}" aria-selected="${state.tab === id}" aria-controls="prefPanel-${id}" tabindex="${state.tab === id ? '0' : '-1'}" data-pref-act="tab" data-pref-val="${id}">${escapeHtml(label)}</button>`).join('')}
+   ${TABS.map(([id, label]) => `<button type="button" class="prefSegBtn" role="tab" id="prefTab-${id}" aria-selected="${state.tab === id}" aria-controls="prefPanel-${id}" tabindex="${state.tab === id ? '0' : '-1'}" data-pref-act="tab" data-pref-val="${id}" ${canShowTab(id) ? '' : 'hidden'}>${escapeHtml(label)}</button>`).join('')}
   </div>`;
  }
 
@@ -360,7 +440,8 @@
  }
 
  function renderBody() {
-  const panel = state.tab === 'local' ? renderLocalTab() : state.tab === 'dsh' ? renderDshTab() : renderGeneralTab();
+  const panel = state.tab === 'local' ? renderLocalTab() : state.tab === 'dsh' ? renderDshTab()
+   : state.tab === 'updates' ? renderUpdatesTab() : renderGeneralTab();
   return `<div id="prefRoot" data-pref-tab="${state.tab}">
    ${renderTabs()}
    <div id="prefBody">${panel}</div>
@@ -387,6 +468,9 @@
  }
 
  function renderFooter() {
+  if (state.tab === 'updates' && !hasChanges() && !state.saving) {
+   return '<button type="button" class="primary" data-act="dismiss">完成</button>';
+  }
   const cancelMarkup = typeof cancelBtn === 'function' ? cancelBtn() : '<button type="button" class="soft" data-act="dismiss">取消</button>';
   return `<button class="soft" id="prefSources" data-pref-act="sources" type="button" ${state.saving||S.busy||S.configuring?'disabled':''}>${sourcesLabel()}</button><span class="prefScopeNote"></span>${cancelMarkup}<button type="button" class="primary" data-pref-act="save" ${state.saving ? 'disabled' : ''}>${state.saving ? '正在保存…' : '保存'}</button>`;
  }
@@ -395,6 +479,7 @@
   const content = $('modalContent');
   if (!content || ui.dialog !== 'preferences') return;
   content.innerHTML = renderBody();
+  refreshUpdateCard();
   const foot = document.querySelector('#overlay .modal.prefModal .modalFoot');
   if (foot) foot.innerHTML = renderFooter();
  }
@@ -537,6 +622,7 @@
 
  function handleSave() {
   if (state.saving) return;
+  if (state.tab === 'updates' && !hasChanges()) return dismiss();
   const localTyped = String(state.draft.local.baseURL || '').trim();
   if (!validateLocalURL(state.draft.local.enabled || !!localTyped)) {
    state.tab = 'local';
@@ -559,7 +645,7 @@
  }
 
  function switchTab(nextTab) {
-  const validTab = TABS.some(([id]) => id === nextTab) ? nextTab : 'general';
+  const validTab = TABS.some(([id]) => id === nextTab && canShowTab(id)) ? nextTab : 'general';
   if (state.tab === validTab) return;
   state.tab = validTab;
   refreshModalBody();
@@ -618,6 +704,12 @@
    handleTest('local');
   } else if (act === 'test-dsh') {
    handleTest('dsh');
+  } else if (act === 'check-update') {
+   if (!S.appUpdate || btnEl.getAttribute('aria-disabled') === 'true') return;
+   btnEl.setAttribute('aria-disabled','true');
+   post('checkUpdate');
+  } else if (act === 'open-release') {
+   if (S.appUpdate?.available) post('openRelease');
   } else if (act === 'save') {
    handleSave();
   }
@@ -683,6 +775,9 @@
  function onModalChange(e) {
   const t = e.target;
   switch (t.id) {
+   case 'prefAutoUpdate':
+    if (S.appUpdate) post('setAutoUpdate', { enabled: t.checked });
+    break;
    case 'prefCompact':
     state.draft.compact = !!t.checked;
     break;
@@ -729,7 +824,7 @@
   }
   const tabEl = e.target.closest('[role="tab"][data-pref-act="tab"]');
   if (!tabEl) return;
-  const ids = TABS.map(([id]) => id);
+  const ids = TABS.map(([id]) => id).filter(canShowTab);
   const idx = ids.indexOf(tabEl.dataset.prefVal);
   if (idx < 0) return;
   let next = -1;
@@ -767,7 +862,7 @@
 
  function openPreferences(tab = 'general') {
   ensureInitialPreferences();
-  const targetTab = TABS.some(([id]) => id === tab) ? tab : 'general';
+  const targetTab = TABS.some(([id]) => id === tab && canShowTab(id)) ? tab : 'general';
   if (typeof ui === 'object' && ui.dialog === 'preferences' && $('prefRoot')) {
    switchTab(targetTab);
    return;
@@ -786,6 +881,7 @@
   state.fieldErrors = { localURL: '', dshPath: '' };
 
   modal('preferences', '个性化设置', renderBody(), renderFooter());
+  refreshUpdateCard();
   const modalNode = $('overlay')?.querySelector('.modal');
   if (modalNode) {
    modalNode.classList.add('prefModal');
@@ -853,4 +949,5 @@
  window.openPreferences = openPreferences;
  window.applyPreferences = applyPreferences;
  window.preferencesResult = preferencesResult;
+ window.refreshAppUpdate = refreshAppUpdate;
 })();

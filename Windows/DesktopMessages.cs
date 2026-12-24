@@ -137,11 +137,18 @@ internal sealed partial class MainWindow
                 case "activated":
                     if (ContainsFocus && Str(p, "root") == root) ActivateEngine(false);
                     break;
+                case "checkUpdate":
+                    engine.Send(new { action });
+                    break;
+                case "setAutoUpdate":
+                    if (p["enabled"] is JsonValue value && value.TryGetValue<bool>(out var enabled))
+                        engine.Send(new { action, enabled });
+                    break;
                 case "retryWatch":
                     if (root.Length > 0 && Str(p, "root") == root && !watchPending)
                     {
                         StartWatch();
-                        engine.Send(new { action = "ready" });
+                        StartWork();
                     }
                     break;
                 case "toggleQuota": ToggleQuota(); break;
@@ -173,6 +180,17 @@ internal sealed partial class MainWindow
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or IOException or
             UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)
         { Notice("未能完成该操作，请检查文件和访问权限。"); }
+    }
+
+    private void OpenRelease()
+    {
+        if (!pageReady || !started || failed || closing) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(ReleaseUrl) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+        { Notice("无法打开发行页，请检查默认浏览器设置。"); }
     }
 
     private void Hotkey(string key)

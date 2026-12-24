@@ -125,6 +125,17 @@ internal sealed partial class MainWindow
             "document.querySelector('[data-source=cage]')?.disabled && $('sourceSave').disabled");
         var core = web.CoreWebView2!;
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
+        await UntilAsync("assembly version before setup",
+            "!S.root && S.appUpdate?.current==='1.5.2' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
+        ActivateEngine(false);
+        ActivateEngine(true);
+        await Run("post('ready',{appVersion:'99.0.0'}); post('setAutoUpdate',{enabled:false})");
+        await UntilAsync("trusted version and update toggle without a workspace",
+            "!S.root && S.appUpdate.current==='1.5.2' && S.appUpdate.automatic===false");
+        var updateFile = Path.Combine(dataDir, "updates.json");
+        bool? SavedAutomatic() => JsonNode.Parse(File.ReadAllText(updateFile))?["automatic"]?.GetValue<bool>();
+        if (SavedAutomatic() != false) throw new InvalidDataException();
+        await Run("post('setAutoUpdate',{enabled:'true'})");
         await Run("document.querySelector('[data-src-row=local]').click(); $('sourceSave').click()");
         await UntilAsync("four members, local folder, native watcher",
             "S.fs && !S.fsPending && S.root && S.bees.length===4 && S.bees.every(x=>x.provider==='local')");
@@ -137,6 +148,19 @@ internal sealed partial class MainWindow
             """);
         await UntilAsync("save model without making a call",
             "!ui.dialog && S.preferences.local.model==='offline-fixture' && S.providers.local.available");
+        await Run("$('preferences').click(); $('prefTab-updates').click()");
+        await UntilAsync("update settings reject non-boolean toggles",
+            "$('prefPanel-updates')?.textContent.includes('1.5.2') && S.appUpdate.automatic===false && " +
+            "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease')");
+        await Run("$('prefCheckUpdate').click()");
+        await UntilAsync("manual update check reports offline mode",
+            "S.appUpdate.status==='error' && S.appUpdate.detail.includes('禁用联网检查') && " +
+            "!S.appUpdate.available && !S.appUpdate.checkedAt && $('prefPanel-updates').textContent.includes('禁用联网检查')");
+        await Run("$('prefAutoUpdate').click()");
+        await UntilAsync("automatic update checks re-enabled",
+            "S.appUpdate.automatic===true && $('prefAutoUpdate').checked");
+        if (SavedAutomatic() != true) throw new InvalidDataException();
+        await Run("dismiss()");
         await Run("post('metricsBar',{mode:'compact',content:'usage'});post('toggleQuota')");
         await UntilAsync("floating usage window", "S.metricsMode==='compact' && S.quotaVisible");
         if (!quota.Visible) throw new InvalidOperationException();

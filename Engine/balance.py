@@ -9,10 +9,10 @@ from contextlib import closing
 import http.client
 import json
 import re
-import ssl
 import time
 
 from common import stamp
+from https_client import verified_context
 
 
 HOST = "api.deepseek.com"
@@ -69,8 +69,7 @@ def _download(key: str):
         raise BalanceError("请重新录入 DeepSeek 密钥。")
     # A direct HTTPS connection to a fixed host. No inherited proxies, redirects,
     # cookies, client configuration, key logging or forwarding to a custom server.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
+    context = verified_context()
     with closing(http.client.HTTPSConnection(HOST, timeout=7, context=context)) as connection:
         connection.request("GET", ROUTE, headers={"Authorization": "Bearer " + key,
                                                   "Accept": "application/json", "Connection": "close"})

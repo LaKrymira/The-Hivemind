@@ -17,10 +17,12 @@ from preferences import Preferences, EXTRA, settings_for
 from roster import starter
 from sources import DESKTOP, WINDOWS
 from balance import AccountBalance
+from updates import ReleaseUpdates
 
 
 class Studio(Preferences, Workflow, Canvas):
-    def __init__(self, send, store=None, modules=None, *, interactive=False, balance_reader=None):
+    def __init__(self, send, store=None, modules=None, *, interactive=False, balance_reader=None,
+                 update_reader=None):
         self.interactive = interactive
         self.send = send
         self.store = store or Store()
@@ -37,6 +39,7 @@ class Studio(Preferences, Workflow, Canvas):
         self.runtime = {}
         self.providers = {}
         self.balance = AccountBalance(lambda: self.changed(False), balance_reader)
+        self.updates = ReleaseUpdates(self.store.directory, self._update_changed, update_reader)
         self.sync_extras()
         self.gravity_watch = None
         self.gravity_pending = False
@@ -74,6 +77,11 @@ class Studio(Preferences, Workflow, Canvas):
         self.checked = {}
         self.cage_meter = None
         self.cage_attempt = 0
+
+    def _update_changed(self, update):
+        # No transcript, project refresh or model discovery for a version change.
+        if not self.closed:
+            self.send(dict(type="appUpdate", appUpdate=update))
 
     @property
     def root(self):
@@ -167,6 +175,7 @@ class Studio(Preferences, Workflow, Canvas):
         if "dsh" in providers and self.source_enabled("dsh"):
             providers["dsh"] = providers["dsh"] | dict(balance=self.balance.public)
         return dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
+                    appUpdate=self.updates.public if self.updates.current else None,
                     preferences=self.public_preferences(),
                     approvals=[p[0] for p in self.pending.values()], busy=bool(self.jobs) or self.stopping,
                     configuring=self.configuring, paused=not self.gate.is_set(), swarming=bool(self.pipeline),
@@ -1152,6 +1161,7 @@ class Studio(Preferences, Workflow, Canvas):
 
     async def close(self):
         self.closed = True
+        await self.updates.close()
         await self.balance.close()
         if self.desktop_watch:
             await self.desktop_watch.aclose()
@@ -1174,7 +1184,22 @@ class Studio(Preferences, Workflow, Canvas):
 
     async def command(self, action, params):
         if action == "setSources":
+            initial = self.needs_setup
             await self.set_sources(params.get("sources"))
+            if initial and not self.needs_setup:
+                self.updates.request()
+            return
+        if action == "checkUpdate":
+            self.updates.request(manual=True)
+            return
+        if action == "setAutoUpdate":
+            enabled = self.updates.set_automatic(params.get("enabled"))
+            if enabled and not self.needs_setup:
+                self.updates.request()
+            return
+        if action == "activated" and not self.root:
+            if not self.needs_setup:
+                self.updates.request()
             return
         if self.needs_setup:
             check(action in ("open","ready"), "请先选择接入的 Agent。")
@@ -1185,9 +1210,12 @@ class Studio(Preferences, Workflow, Canvas):
             await self.preference_command(action, params)
             return
         if action == "ready":
+            first = self.updates.start(params.get("appVersion"), params.get("updatesOffline") is True)
             if self.preference_error:
                 self.toast(self.preference_error, True)
             self.flush()
+            if first and not self.needs_setup:
+                self.updates.request()
             return
         if action == "open":
             await self.open(params["path"],params.get("copyFrom"))
@@ -1221,6 +1249,7 @@ class Studio(Preferences, Workflow, Canvas):
                 self.changes.on_batch([], force=True)
             self.changed(False)
         elif action == "activated":
+            self.updates.request()
             if params.get("wake"):
                 self.changes.on_batch([], force=True)
             self.refresh_status(wake=bool(params.get("wake")))
