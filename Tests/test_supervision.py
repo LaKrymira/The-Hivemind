@@ -22,6 +22,7 @@ class TestSupervision(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixtures.TestWorkflow.asyncSetUp(self)
         self.app.preferences["supervisorOnly"] = True
+        self.app.preferences["trimInternal"] = True
 
     def extras(self):
         # Install fixture adapters before enabling either provider. No real

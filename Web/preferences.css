@@ -498,3 +498,55 @@
 .prefCredential{border-top:1px solid var(--line);margin-top:8px;padding-top:10px}
 .prefActionBar .soft{flex-shrink:0}
 
+/* Local setup keeps the list request, its feedback and the editable ID together. */
+#prefPanel-local .prefFieldHint{color:var(--muted)}
+#prefPanel-local .prefCredential{margin-top:0}
+#prefLocalModel,#prefLocalStatusBox{scroll-margin-block:6px}
+#prefLocalStatusBox:empty,#prefLocalModelsBox:empty,#prefRoot[data-pref-tab="local"] #prefSaveFeedback:empty{display:none}
+#prefPanel-local .prefInputRow>.soft{min-height:34px}
+#prefPanel-local [data-pref-act="test-local"][aria-disabled="true"]{opacity:.65;cursor:progress;transform:none}
+.prefLocalPick{
+ position:relative;
+ display:flex;
+ min-height:34px;
+ padding:5px 9px;
+ border:1px solid var(--line);
+ border-radius:9px;
+ background:var(--bg);
+ color:var(--tone);
+ font-size:12px;
+ font-weight:580;
+}
+.prefLocalPick span{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.prefLocalPick select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.prefLocalPick:hover{background:var(--press)}
+.prefLocalPick:active{background:var(--honeyBg)}
+.prefLocalPick:has(:focus-visible){outline:2px solid var(--gold);outline-offset:2px}
+@media(min-width:561px){
+ #prefPanel-local .prefRowText{flex-direction:row;align-items:center;gap:12px}
+}
+@media(max-height:620px){
+ .modal.prefModal:has(#prefPanel-local) #modalContent{padding-block:7px}
+ #prefRoot[data-pref-tab="local"]{gap:7px}
+ #prefPanel-local .prefCard{gap:8px}
+ #prefPanel-local .prefField{gap:4px}
+ #prefPanel-local .prefInputRow input,#prefLocalContext{padding-block:7px}
+ #prefPanel-local .prefStatus{padding:6px 9px}
+ #prefPanel-local .prefCredential{padding-top:7px}
+}
+@media(max-width:560px){
+ #overlay:has(#prefPanel-local){padding:8px}
+ .modal.prefModal:has(#prefPanel-local){width:calc(100vw - 16px);max-height:calc(100vh - 16px)}
+ .modal.prefModal:has(#prefPanel-local) :is(.modalHead,.modalFoot,#modalContent){padding:10px 12px}
+ .modal.prefModal:has(#prefPanel-local) .modalFoot{flex-wrap:wrap}
+ .modal.prefModal:has(#prefPanel-local) .modalFoot button{min-width:0}
+ .modal.prefModal:has(#prefPanel-local) .prefScopeNote{display:none}
+ .modal.prefModal:has(#prefPanel-local) #prefSources{margin-right:auto}
+ #prefRoot[data-pref-tab="local"]>[role="tablist"]:has(#prefTab-local){
+  grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row;
+ }
+ #prefRoot[data-pref-tab="local"] .prefSegBtn{white-space:normal}
+ #prefRoot[data-pref-tab="local"]>[role="tablist"]:has(#prefTab-updates[hidden]) #prefTab-dsh{grid-column:1/-1}
+ #prefPanel-local .prefCredential{justify-content:flex-start}
+}
+

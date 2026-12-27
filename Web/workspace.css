@@ -1,0 +1,22 @@
+.workspaceStart{display:grid;width:min(100%,202px);justify-content:stretch}
+.workspaceStart button{min-height:36px;white-space:normal}
+.workspaceStart .soft{color:var(--ink);border-radius:10px}
+#popover .workspaceOption{gap:10px;min-height:50px;white-space:normal}
+.workspaceOption>svg{color:var(--tone)}
+.workspaceOption>span{font-weight:550;line-height:1.4}
+.workspaceOption small{display:block;margin-top:2px;font-weight:400;color:var(--muted);font-size:12px}
+#inbox:has(.welcome){container:welcome / size}
+@container welcome (height < 260px){
+ .welcome .combArt{display:none}
+ .welcome p{margin:6px auto 12px}
+}
+@container welcome (height < 180px){
+ .welcome{padding-block:0}
+ .welcome h3{font-size:15px}
+ .welcome p{margin:4px auto 8px;font-size:12px}
+}
+.welcome.onboardingHelp p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.welcome.onboardingHelp .starters button{color:var(--ink);min-height:34px}
+@container welcome (height < 195px){
+ .welcome.onboardingHelp p{-webkit-line-clamp:2}
+}

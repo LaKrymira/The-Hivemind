@@ -4,6 +4,8 @@ import asyncio
 from common import ROLE, check, clean, stamp, uid
 from delegation import parse_plan, planning_prompt, writable
 from handbook import model_hint
+from supervisor import SKILL_NAME, report
+from workload import Workload
 
 
 WORK_DUTIES = {
@@ -57,18 +59,61 @@ def _handoff(parts, limit):
     """Share each dependency's public result within the receiving provider's budget."""
     if not parts:
         return "", []
-    labels = [f'{member["name"]} · {step["id"]}（{step.get("deliverable", step["task"])[:160]}）\n'
-              for member, step, _ in parts]
-    share = (limit - sum(map(len, labels)) - 2 * len(parts)) // len(parts)
-    check(share >= 40, "任务描述过长，无法同时交付每个上游结果。请缩短目标。")
+    count = len(parts)
+    marker = "…（节选）"
+    check(all(step.get("status", "done") == "done" and isinstance(answer, str) and answer.strip()
+              for _, step, answer in parts), "上游未完成或没有可交接的公开结果。")
+
+    def shares(lengths, room):
+        # Satisfy short results first, dividing the remainder among longer ones.
+        # Restore the original dependency order when constructing the prompt.
+        sizes = [0] * count
+        for rank, i in enumerate(sorted(range(count), key=lengths.__getitem__)):
+            sizes[i] = min(lengths[i], room // (count - rank))
+            room -= sizes[i]
+        return sizes
+
+    # Always identify each step. Keep the full name for fixed pipelines where
+    # several members can have the same role as their step ID.
+    ids = [step["id"] for _, step, _ in parts]
+    name_lengths = [len(member["name"]) for member, _, _ in parts]
+    lengths = [len(answer) for _, _, answer in parts]
+    room = limit - 2 * (count - 1) - sum(len(ident) + len(" · \n") for ident in ids)
+    minimum = sum(min(size, 40) for size in lengths)
+    names_needed = sum(name_lengths)
+    if len(set(ids)) == count:
+        names_needed = sum(min(size, 6) for size in name_lengths)
+    check(room >= minimum + names_needed, "任务描述过长，无法同时交付每个上游结果。请缩短目标。")
+    widths = shares(name_lengths, room - minimum)
+    room -= sum(widths)
+    sizes = shares(lengths, room)
+    # Task descriptions repeat the plan and must never displace actual evidence.
+    spare = room - sum(sizes)
+    notes = [" ".join((step.get("deliverable") or step.get("task", "")).splitlines())
+             for _, step, _ in parts] if spare else [""] * count
+    captions = shares([min(len(note), 160) + 2 if note else 0 for note in notes], spare)
+
     context, spans = "", []
-    for label, (owner, _, answer) in zip(labels, parts):
-        context += label
+    for i, (owner, step, answer) in enumerate(parts):
+        name, width = owner["name"], widths[i]
+        if width < len(name):
+            name = name[:width-3] + "…" + name[-2:]
+        label = f'{name} · {step["id"]}'
+        note, cap = notes[i], captions[i]
+        if len(note) + 2 <= cap:
+            label += f"（{note}）"
+        elif cap >= 6:
+            label += f"（{note[:cap-3]}…）"
+        context += ("\n\n" if i else "") + label + "\n"
         pos = len(context)
-        clipped = len(answer) > share
-        context += answer[:share-5] + "…（节选）" if clipped else answer
-        spans.append((owner, pos, len(context) - (5 if clipped else 0), answer))
-        context += "\n\n"
+        clipped = sizes[i] < len(answer)
+        excerpt = answer[:sizes[i]-len(marker)] if clipped else answer
+        check(excerpt.strip(), "上游结果节选为空，请缩短目标。")
+        context += excerpt
+        # Canvas verifies whole file references against the original answer.
+        spans.append((owner, pos, len(context), answer))
+        if clipped:
+            context += marker
     return context, spans
 
 
@@ -178,9 +223,13 @@ class Automatic:
                 profiles[i]["lastContext"] = f'{usage["context"]}/{usage["window"]}'
             if i in temporary:
                 profiles[i]["sessionMode"] = "临时，只接收本步资料"
+        teamwork = request.get("teamwork", "balanced")
+        share = request.get("shareFollow", False)
+        check(type(share) is bool and (not share or previous),
+              "请重新确认本轮可分享的上次任务。")
         required = request.get("intent", "")
         plan = planning_prompt(text, lead, rows, profiles=profiles, required=required,
-                               supervised=self.supervisor_only)
+                               supervised=self.supervisor_only, teamwork=teamwork)
         history = _prior(previous)
         # Check that the goal and prior excerpt fit before creating any record.
         briefs = self._read_briefs(rows)
@@ -192,16 +241,23 @@ class Automatic:
                    thread=(previous.get("thread") or previous["id"]) if previous else rid,
                    follow=previous["id"] if previous else "", **sessions, steps=[], plan="",
                    requestedIntent=required, intent="", blocker="", supervised=self.supervisor_only,
+                   eligible={i:dict(name=m["name"], role=m["role"]) for i,m in rows.items() if i != owner},
+                   teamwork=teamwork, shareFollow=share, skill=SKILL_NAME if lead["role"] == "king" else "",
+                   trimInternal=self.preferences["trimInternal"],
                    start=stamp(), end=0, status="running", stage="plan", summary="", changes=[],
                    done=0, total=1, tasks={}, participants={owner:_participant(lead)})
         self.pipeline = run
+        self.workload = Workload(run)
         self.state["runs"].insert(0, run)
         del self.state["runs"][24:]
         self._start(self._automatic(run, text, lead, rows, plan, history), "flow")
 
     def _materials(self, parts, recipient, prompt, phase):
-        room = prompt_limit(recipient) - len(self._prompt(recipient, prompt, "", False, phase=phase)) - 60
-        return _handoff(parts, min(14000, room))
+        if not parts:
+            return "", []
+        room = prompt_limit(recipient) - len(self._prompt(recipient, prompt, "", False, phase=phase))
+        # Match Workflow._prompt's context gate and reserved space for the header.
+        return _handoff(parts, min(14000, room - 24) if room > 60 else 0)
 
     async def _automatic(self, run, text, lead, rows, plan, history):
         owner, rid = lead["id"], run["id"]
@@ -238,6 +294,11 @@ class Automatic:
                 prompt = (f'用户目标：\n{text}\n本步分工（{s["id"]}）：\n{s["task"]}{output}'
                           "\n只完成本步，需要的上游结果在相关资料中。")
                 upstream = [steps_by_id[key] for key in s["after"]]
+                if (run["teamwork"] == "shared" and not s.get("deliverable")
+                        and member["role"] in ("worker", "review") and upstream):
+                    prompt += "\n对照目标独立验收收到的产物，列出证据和未验证项。"
+                if run["shareFollow"] and ident != owner:
+                    prompt += history
                 context, spans = evidence(upstream, member, prompt, "work")
                 response = await self._turn(member, prompt, context, upstream=spans,
                                             assigned_by=owner if ident != owner else "",
@@ -263,7 +324,7 @@ class Automatic:
             raw = await self._turn(lead, plan + history, "", phase="plan")
             try:
                 parsed = parse_plan(raw, lead, rows, required=run["requestedIntent"],
-                                    supervised=run["supervised"])
+                                    supervised=run["supervised"], teamwork=run["teamwork"])
             except ValueError as exc:
                 reason = "未派出子任务。" + str(exc)
                 self.live(owner).update(status="error", summary=reason)
@@ -290,6 +351,7 @@ class Automatic:
                 p["assignment"] = (p.get("assignment","") + "\n" + s["task"]).strip()[:1500]
                 if b["id"] != owner:
                     self.live(b["id"]).update(status="waiting", summary="等待派工", start=0, end=0, stream="")
+            self.workload.plan()
             if steps:
                 run["stage"] = "work"
                 self.record("stage", f'{lead["name"]} 已分派 {len(steps)} 步', owner, run["plan"])
@@ -305,6 +367,7 @@ class Automatic:
                 run["stage"] = "wrap"
                 self.record("stage", lead["name"] + " 正在汇总交付", owner)
                 prompt = f"用户目标：\n{text}\n已完成的计划：\n{run['plan']}" + history
+                prompt += report(run)
                 context, spans = evidence(steps, lead, prompt, "wrap")
                 answer = await self._turn(lead, prompt, context, phase="wrap", upstream=spans)
                 run["done"] += 1

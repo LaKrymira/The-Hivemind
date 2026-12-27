@@ -122,6 +122,7 @@ class TestWorkflow(unittest.IsolatedAsyncioTestCase):
         self.store = Store(self.tmp / "local-state")
         self.app = Studio(self.receive, store=self.store, modules=self.engines)
         self.app.preferences["supervisorOnly"] = False  # exercise opt-in direct member conversations
+        self.app.preferences["trimInternal"] = False  # exercise full-transcript opt-in and legacy messages
         self.addAsyncCleanup(self.app.close)
         await self.open(self.root)
         await self.command("preset", mixed=True)

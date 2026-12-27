@@ -1,4 +1,4 @@
-"""Read the public stable release on desktop lifecycle events, never from agent prompts."""
+"""Read the public stable release on desktop events or a foreground deadline."""
 from __future__ import annotations
 
 import asyncio
@@ -142,7 +142,7 @@ async def read_github(etag):
 
 
 class ReleaseUpdates:
-    """Account-independent, per-installation state. No periodic timers or file watches."""
+    """Per-installation state with at most one foreground deadline, independent of accounts."""
 
     def __init__(self, directory, changed, reader=None):
         self.path = directory / "updates.json"
@@ -153,6 +153,8 @@ class ReleaseUpdates:
         self.latest = self.etag = self.error = ""
         self.checked_at = self.attempt = self.retry_at = 0
         self.task = None
+        self._deadline = None
+        self._foreground = True
         self.closed = self.manual = False
 
     def start(self, version, offline=False):
@@ -227,12 +229,58 @@ class ReleaseUpdates:
         if not self._save():
             self.automatic = before
             self.error = "save"
-        if (not self.automatic or self.error == "save") and self.task and not self.manual:
-            # Ignore a late callback even if a reader ignores cancellation.
-            self.task.cancel()
-            self.task = None
+        if not self.automatic or self.error == "save":
+            self._cancel_deadline()
+            if self.task and not self.manual:
+                # Ignore a late callback even if a reader ignores cancellation.
+                self.task.cancel()
+                self.task = None
         self.changed(self.public)
         return self.automatic and self.error != "save"
+
+    def set_foreground(self, active):
+        self._foreground = active
+        if active:
+            self.request()
+        else:
+            # Let a request already on the wire populate the cache. Its result
+            # cannot arm another deadline while the window is in the background.
+            self._cancel_deadline()
+
+    def _cancel_deadline(self):
+        if self._deadline:
+            self._deadline.cancel()
+            self._deadline = None
+
+    def _due(self, now, *, unattended=False):
+        due = self.retry_at if now < self.retry_at <= now + DAY else 0
+        if 0 < self.checked_at <= now:
+            due = max(due, self.checked_at + DAY)
+        if self.error and 0 < self.attempt <= now:
+            # A foreground event can retry after the original cooldown. Never
+            # turn an offline window into a half-hourly network poller.
+            due = max(due, self.attempt + (DAY if unattended else RETRY))
+        return due
+
+    def _automatic_allowed(self):
+        return (self._foreground and self.automatic and self.error != "save"
+                and self.current and self.reader and not self.closed)
+
+    def _schedule(self, now):
+        if self._deadline or self.task or not self._automatic_allowed():
+            return
+        delay = self._due(now, unattended=True) - now
+        if delay > 0:
+            self._deadline = asyncio.get_running_loop().call_later(delay / 1000, self._on_due)
+
+    def _on_due(self):
+        self._deadline = None
+        # A monotonic timer may be early after a wall-clock adjustment.
+        now = stamp()
+        if self._due(now, unattended=True) > now:
+            self._schedule(now)
+        else:
+            self.request()
 
     def request(self, *, manual=False):
         if not self.current or self.closed or self.task:
@@ -243,17 +291,17 @@ class ReleaseUpdates:
                 self.changed(self.public)
             return
         now = stamp()
-        if now < self.retry_at <= now + DAY:
-            if manual:
-                self.error = "limited"
-                self.changed(self.public)
+        if manual and now < self.retry_at <= now + DAY:
+            self.error = "limited"
+            self.changed(self.public)
             return
         if not manual:
-            if not self.automatic or self.error == "save":
+            if not self._automatic_allowed():
                 return
-            base, delay = (self.attempt, RETRY) if self.error else (self.checked_at, DAY)
-            if base and 0 <= now - base < delay:
+            if self._due(now) > now:
+                self._schedule(now)
                 return
+        self._cancel_deadline()
         self.manual = manual
         self.task = asyncio.create_task(self._run())
         self.changed(self.public)
@@ -280,10 +328,12 @@ class ReleaseUpdates:
             self.checked_at = self.attempt
         # An unavailable cache must never interfere with the workspace.
         self._save()
+        self._schedule(self.attempt)
         self.changed(self.public)
 
     async def close(self):
         self.closed = True
+        self._cancel_deadline()
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)

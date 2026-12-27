@@ -28,6 +28,7 @@ internal sealed partial class MainWindow : Form
     };
 
     private bool pageReady, started, launched, busy, watchPending, closing, canClose, failed;
+    private bool formActive, suspended, updateForeground;
     private string root = "";
     private JsonObject preferences = new();
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -35,7 +36,7 @@ internal sealed partial class MainWindow : Form
     {
         "setSources", "promote", "savePreferences", "testPreferences", "discover", "preview",
         "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "clear",
-        "resumeMail", "layout", "handbook", "saveBook", "revealBook"
+        "resumeMail", "layout", "handbook", "saveBook", "revealBook", "supervisorSkill", "historyPreview", "trimHistory"
     };
 
     // Only the packaged, top-level page receives a bridge. No application object
@@ -92,9 +93,10 @@ internal sealed partial class MainWindow : Form
         Controls.Add(startup);
         startup.BringToFront();
         Shown += async (_, _) => await StartAsync();
-        Activated += (_, _) => { Motion(); ActivateEngine(false); };
-        Deactivate += (_, _) => Motion();
+        Activated += (_, _) => { formActive = true; Motion(); ActivateEngine(false); };
+        Deactivate += (_, _) => { formActive = false; Motion(); };
         Resize += (_, _) => Motion();
+        VisibleChanged += (_, _) => SyncUpdateForeground();
         quota.VisibleChanged += (_, _) => Appearance();
         quota.ShowDetails += () => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                                       Activate(); Post(new { type = "showQuota" }); };
@@ -195,6 +197,7 @@ internal sealed partial class MainWindow : Form
     {
         if (closing || failed) return;
         failed = true;
+        SyncUpdateForeground();
         startup.Text = message;
         startup.Visible = true;
         startup.BringToFront();
@@ -210,10 +213,11 @@ internal sealed partial class MainWindow : Form
     {
         if (!pageReady || !started || closing || failed) return;
         var appVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+        updateForeground = IsUpdateForeground;
 #if HIVE_TESTS
-        engine.Send(new { action = "ready", appVersion, updatesOffline = true });
+        engine.Send(new { action = "ready", appVersion, updateForeground, updatesOffline = true });
 #else
-        engine.Send(new { action = "ready", appVersion });
+        engine.Send(new { action = "ready", appVersion, updateForeground });
 #endif
         Motion();
         if (launched) return;
@@ -223,16 +227,34 @@ internal sealed partial class MainWindow : Form
             engine.Send(new { action = "open", path = first });
     }
 
+    // The form remains active when keyboard focus moves into its WebView2 child.
+    private bool IsUpdateForeground => formActive && Visible && WindowState != FormWindowState.Minimized &&
+                                       !suspended && !failed;
+
+    private void SyncUpdateForeground()
+    {
+        if (!launched || closing || updateForeground == IsUpdateForeground) return;
+        updateForeground = IsUpdateForeground;
+        engine.Send(new { action = "updateForeground", active = updateForeground });
+    }
+
     private void Motion()
     {
         if (!pageReady) return;
+        SyncUpdateForeground();
         bool active = ContainsFocus && Visible && WindowState != FormWindowState.Minimized;
         bool lowPower = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
         Post(new { type = "motion", active, lowPower });
     }
 
     private void PowerChanged(object sender, PowerModeChangedEventArgs e) =>
-        Ui(() => { Motion(); if (e.Mode == PowerModes.Resume) ActivateEngine(true); });
+        Ui(() =>
+        {
+            if (e.Mode == PowerModes.Suspend) suspended = true;
+            if (e.Mode == PowerModes.Resume) suspended = false;
+            Motion();
+            if (e.Mode == PowerModes.Resume) ActivateEngine(true);
+        });
 
     private void ActivateEngine(bool wake)
     {

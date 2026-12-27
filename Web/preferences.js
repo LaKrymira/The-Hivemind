@@ -22,6 +22,7 @@
  function defaultPreferences() {
   return {
    supervisorOnly: true,
+   trimInternal: true,
    privateMode: false,
    accent: 'honey',
    compact: false,
@@ -53,6 +54,7 @@
   const baseURL = typeof local.baseURL === 'string' ? local.baseURL.trim() : base.local.baseURL;
   return {
    supervisorOnly: src.supervisorOnly !== false,
+   trimInternal: src.trimInternal !== false,
    privateMode: !!src.privateMode,
    accent,
    compact: !!src.compact,
@@ -114,6 +116,7 @@
   const norm = normalizePreferences(pref);
   return {
    supervisorOnly: norm.supervisorOnly,
+   trimInternal: norm.trimInternal,
    privateMode: norm.privateMode,
    accent: norm.accent,
    compact: norm.compact,
@@ -208,6 +211,13 @@
     </div>
     <div class="prefRow">
      <div class="prefRowText">
+      <div class="prefRowTitle">自动精简内部记录</div>
+      <div class="prefRowDesc">新任务交付后移除本工作间的内部对话正文，保留目标、最终答复、分工和操作回执。失败、待回传和待核实的任务会保留。旧任务可在蜂群设置中单独预览清理。</div>
+     </div>
+     ${renderSwitch('prefTrimInternal', d.trimInternal, '自动精简内部记录')}
+    </div>
+    <div class="prefRow">
+     <div class="prefRowText">
       <div class="prefRowTitle">临时协作</div>
       <div class="prefRowDesc">${onWindows()?'Codex 使用临时会话，保留工作台历史和原有专属会话。Antigravity 不参与临时协作。':'Codex 与 Claude Cage 使用临时会话，不向已绑定窗口投递。Antigravity 与外部成员不参与。保留工作台历史，不删除原有会话。'}</div>
      </div>
@@ -222,6 +232,13 @@
   if (!list.length) return '';
   const options = `<option value="">从检测结果选择模型…</option>` +
    list.map(m => `<option value="${escapeAttr(m)}" ${m === currentModel ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+  if (provider === 'local') {
+   // Keep the native picker and its keyboard behavior. The editable field
+   // beside it always shows the full selected ID, including manual entries.
+   return `<label class="prefLocalPick"><span aria-hidden="true">从列表选 ${iconSvg('chevron',12)}</span>
+    <select id="${selectId}" aria-label="选择本机服务返回的模型">${options}</select>
+   </label>`;
+  }
   const chips = list.slice(0, 8).map(m =>
    `<button type="button" class="prefModelChip ${m === currentModel ? 'active' : ''}" data-pref-act="pick-model" data-pref-provider="${provider}" data-pref-val="${escapeAttr(m)}">${escapeHtml(m)}</button>`
   ).join('');
@@ -232,12 +249,42 @@
  }
 
  function credentialRow(provider) {
-  const ready=S.preferences?.credentials?.[provider];
+  const changed = provider === 'local' && S.preferences?.local?.baseURL !== state.draft.local.baseURL.trim();
+  const saveFirst = provider === 'local' && state.draft.local.enabled && (changed || !S.preferences?.local?.enabled);
+  const ready = S.preferences?.credentials?.[provider] && !changed;
   const version=provider==='dsh'&&S.preferences?.dshVersion?'dsh '+escapeHtml(S.preferences.dshVersion)+' · ':'';
   return `<div class="prefActionBar prefCredential"><button type="button" class="soft" data-pref-act="credential" data-pref-val="${provider}">
-   ${iconSvg('lock',14)}${ready?'管理密钥':'设置密钥'}</button>
-   <span class="prefFieldHint">${version}${ready?'已录入 · 仅本次启动有效':provider==='dsh'?'需 API Key · 仅本次启动有效':'可选 · 仅本次启动有效'}</span></div>`;
+   ${iconSvg('lock',14)}${saveFirst?'保存并设置密钥':ready?'管理密钥':'设置密钥'}</button>
+   <span class="prefFieldHint">${version}${ready?'已录入 · 仅本次启动有效':provider==='dsh'?'需 API Key · 仅本次启动有效':
+    changed && S.preferences?.credentials?.local ? '新地址需重新录入 · 仅本次启动有效' : '可选 · 仅本次启动有效'}</span></div>`;
  }
+ function renderLocalStatus() {
+  if (state.testing.local) return renderStatusBanner(null, '正在读取模型列表，不发送任务…');
+  const result = state.testResult.local;
+  if (!result) return '';
+  const {ok, detail} = result, models = state.models.local;
+  const current = state.draft.local.model.trim();
+  let help = '';
+  if (!ok) {
+   if (/HTTP (401|403)|API Key/i.test(detail)) help = '核对服务地址，在下方设置或更新密钥，再点「测试连接」。';
+   else if (/HTTP 404|接口|格式无效|内容类型/.test(detail)) help = '核对接口前缀，通常以 /v1 结尾。请去掉末尾的 /models 或 /chat/completions。';
+   else if (!state.fieldErrors.localURL && !detail.includes('工作台')) help = '确认本机服务正在运行，核对地址和端口，再点「测试连接」。';
+  } else if (!models.length) {
+   help = '请先在本机服务中加载模型，再点「测试连接」。';
+  } else if (!current) {
+   help = '从下方列表选择模型，再点「保存」。';
+  } else if (!models.includes(current)) {
+   help = '列表中没有当前模型，已保留填写的 ID。请核对或从列表中重新选择。';
+  } else if (state.localAuto && models.length === 1) {
+   help = '已自动填入唯一的模型，确认后点「保存」。';
+  }
+  const ready = ok && models.length > 0;
+  return `<div class="prefStatus ${ready ? 'ok' : ok ? 'pending' : 'err'}" role="${ok ? 'status' : 'alert'}">
+   <div class="prefStatusHead">${iconSvg(ready ? 'check' : ok ? 'info' : 'failed',14)}<span>${escapeHtml(detail)}</span></div>
+   ${help ? `<div>${escapeHtml(help)}</div>` : ''}
+  </div>`;
+ }
+
  function renderLocalTab() {
   const l = state.draft.local;
   const presetsHtml = LOCAL_PRESETS.map(p => {
@@ -245,55 +292,42 @@
    return `<button type="button" class="prefSegBtn" role="radio" aria-checked="${selected}" data-pref-act="local-preset" data-pref-val="${p.id}">${escapeHtml(p.label)}</button>`;
   }).join('');
 
-  const statusHtml = state.testing.local
-   ? renderStatusBanner(null, '正在检索本地服务可用模型，不会发送任务…')
-   : renderStatusBanner(state.testResult.local, '');
-
-  const urlError = state.fieldErrors.localURL
-   ? `<div class="prefInlineError" role="alert">${escapeHtml(state.fieldErrors.localURL)}</div>`
-   : '';
-
   return `<div class="prefStack" role="tabpanel" id="prefPanel-local" aria-labelledby="prefTab-local">
    <div class="prefCard">
     <div class="prefRow">
      <div class="prefRowText">
       <div class="prefRowTitle">启用本地模型</div>
-      <div class="prefRowDesc">连接本机 OpenAI 兼容推理接口（Ollama、LM Studio、llama.cpp 等）。</div>
+      <div class="prefRowDesc">仅处理文字，可主控或复核，不能读写项目文件。</div>
      </div>
      ${renderSwitch('prefLocalEnabled', l.enabled, '启用本地模型')}
     </div>
     <div class="prefField">
-     <div class="prefFieldLabel"><span>服务预设</span></div>
+     <div class="prefFieldLabel"><span>1　启动本机服务，选择预设或填写 OpenAI 兼容地址</span></div>
      <div class="prefSegmented prefPresets" role="radiogroup" aria-label="本地服务预设">${presetsHtml}</div>
     </div>
     <div class="prefField">
-     <label class="prefFieldLabel" for="prefLocalBaseURL"><span>接口地址（仅限本机环回 baseURL）</span></label>
-     <input id="prefLocalBaseURL" class="prefInputMono" type="url" maxlength="240" value="${escapeAttr(l.baseURL)}" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" autocomplete="off">
-     ${urlError}
-     <div class="prefFieldHint">支持 <code>127.0.0.1</code>、<code>localhost</code> 或 <code>[::1]</code> 地址，通常以 <code>/v1</code> 结尾。</div>
+     <label class="prefFieldLabel" for="prefLocalBaseURL"><span>2　核对接口地址，点「测试连接」获取模型列表</span></label>
+     <div class="prefInputRow">
+      <input id="prefLocalBaseURL" class="prefInputMono" type="url" maxlength="240" value="${escapeAttr(l.baseURL)}" placeholder="http://127.0.0.1:11434/v1" aria-describedby="prefLocalHelp" spellcheck="false" autocomplete="off">
+      <button type="button" class="soft" data-pref-act="test-local" aria-disabled="${state.testing.local}">${iconSvg('retry', 14)}<span>${state.testing.local ? '检查中…' : '测试连接'}</span></button>
+     </div>
+     <div class="prefFieldHint" id="prefLocalHelp">仅限 127.0.0.1、localhost 或 [::1]。测试只读取列表，不发送任务。</div>
+     <div id="prefLocalStatusBox">${renderLocalStatus()}</div>
     </div>
     <div class="prefGrid2">
      <div class="prefField">
-      <label class="prefFieldLabel" for="prefLocalModel"><span>模型 ID</span></label>
-      <input id="prefLocalModel" class="prefInputMono" type="text" maxlength="160" value="${escapeAttr(l.model)}" placeholder="如 qwen2.5-coder:14b" spellcheck="false" autocomplete="off">
-      <div id="prefLocalModelsBox">${renderModelSelector('local', l.model, 'prefLocalModelSelect')}</div>
+      <label class="prefFieldLabel" for="prefLocalModel"><span>3　选择模型，点「保存」</span></label>
+      <div class="prefInputRow">
+       <input id="prefLocalModel" class="prefInputMono" type="text" maxlength="200" value="${escapeAttr(l.model)}" placeholder="从列表选择，也可手填模型 ID" spellcheck="false" autocomplete="off">
+       <div id="prefLocalModelsBox">${renderModelSelector('local', l.model, 'prefLocalModelSelect')}</div>
+      </div>
      </div>
      <div class="prefField">
-      <label class="prefFieldLabel" for="prefLocalContext"><span>上下文上限（选填）</span></label>
+      <label class="prefFieldLabel" for="prefLocalContext"><span>上下文 Token（0 为未知）</span></label>
       <input id="prefLocalContext" type="number" min="0" step="1024" value="${l.context || 0}" placeholder="0">
-      <div class="prefFieldHint">Token 上限，<code>0</code> 代表未知。</div>
      </div>
     </div>
-    <div class="prefActionBar">
-     <button type="button" class="soft" data-pref-act="test-local" ${state.testing.local ? 'disabled' : ''}>${iconSvg('retry', 14)}<span>${state.testing.local ? '检查中…' : '测试连接'}</span></button>
-     <span class="prefFieldHint">只检索模型列表，不发任务</span>
-    </div>
-    <div id="prefLocalStatusBox">${statusHtml}</div>
-    ${credentialRow('local')}
-   </div>
-   <div class="prefNote">
-    ${iconSvg('info', 15)}
-    <span>本地模型只接收派工文字，不自动读写项目文件。</span>
+    <div id="prefLocalCredential">${credentialRow('local')}</div>
    </div>
   </div>`;
  }
@@ -366,7 +400,7 @@
     <div class="prefRow">
      <div class="prefRowText">
       <label class="prefRowTitle" for="prefAutoUpdate">自动检查更新</label>
-      <div class="prefRowDesc" id="prefUpdateHelp">启动或回到前台时向 GitHub 查询新版本，成功后 24 小时内不再自动检查。<br>开关自动保存。发现新版时只提醒，不会自动下载或安装。</div>
+      <div class="prefRowDesc" id="prefUpdateHelp">首次接入后，应用在前台时向 GitHub 查询新版本。检查成功满 24 小时后，在前台自动复查。<br>开关自动保存。发现新版时只提醒，不会自动下载或安装。</div>
      </div>
      ${renderSwitch('prefAutoUpdate', S.appUpdate?.automatic, '自动检查更新')}
     </div>
@@ -488,17 +522,13 @@
   if (ui.dialog !== 'preferences') return;
   if (provider === 'local' && state.tab === 'local') {
    const statusBox = $('prefLocalStatusBox');
-   if (statusBox) {
-    statusBox.innerHTML = state.testing.local
-     ? renderStatusBanner(null, '正在检索本地服务可用模型，不会发送任务…')
-     : renderStatusBanner(state.testResult.local, '');
-   }
+   if (statusBox) dom('prefLocalStatusBox', renderLocalStatus());
    const modelsBox = $('prefLocalModelsBox');
    if (modelsBox) modelsBox.innerHTML = renderModelSelector('local', state.draft.local.model, 'prefLocalModelSelect');
    const btnEl = document.querySelector('#prefRoot [data-pref-act="test-local"]');
    if (btnEl) {
-    btnEl.disabled = state.testing.local;
-    btnEl.innerHTML = `${iconSvg('retry', 14)}<span>${state.testing.local ? '检查中…' : '测试连接'}</span>`;
+    btnEl.setAttribute('aria-disabled', String(state.testing.local));
+    btnEl.querySelector('span').textContent = state.testing.local ? '检查中…' : '测试连接';
    }
   } else if (provider === 'dsh' && state.tab === 'dsh') {
    const statusBox = $('prefDshStatusBox');
@@ -534,6 +564,7 @@
   const rawBase = String(d.local.baseURL || '').trim();
   return {
    supervisorOnly: d.supervisorOnly !== false,
+   trimInternal: d.trimInternal !== false,
    privateMode: !!d.privateMode,
    accent: Object.prototype.hasOwnProperty.call(ACCENTS, d.accent) ? d.accent : 'honey',
    compact: !!d.compact,
@@ -549,6 +580,42 @@
     model: String(d.dsh.model || '').trim()
    }
   };
+ }
+
+ function setLocalURL(value) {
+  const local = state.draft.local;
+  const changed = local.baseURL.trim() !== value.trim();
+  local.baseURL = value;
+  if (!changed) return;
+  if (state.fieldErrors.localURL && state.saveFeedback?.detail === state.fieldErrors.localURL) {
+   state.saveFeedback = null;
+   refreshSaveControls();
+  }
+  state.fieldErrors.localURL = '';
+  // Invalidate the request even if the user later returns to this address.
+  // A tokenless legacy reply is ambiguous after an in-flight switch.
+  if (state.testing.local) state.localRequiresToken = true;
+  delete state.requests.local;
+  state.localTest = null;
+  state.testing.local = false;
+  state.models.local = [];
+  state.testResult.local = null;
+  if (state.localAuto) {
+   state.localAuto = local.model = '';
+   if ($('prefLocalModel')) $('prefLocalModel').value = '';
+  }
+  dom('prefLocalCredential', credentialRow('local'));
+  refreshTestSection('local');
+ }
+
+ function chooseLocalModel(value) {
+  state.draft.local.model = value;
+  state.localAuto = '';
+  if (state.localTest) state.localTest.canFill = false;
+  const field = $('prefLocalModel');
+  if (field && field.value !== value) field.value = value;
+  syncModelPickerSelection('local', value.trim(), 'prefLocalModelSelect');
+  if ($('prefLocalStatusBox')) dom('prefLocalStatusBox', renderLocalStatus());
  }
 
  function validateLocalURL(requireNonEmpty) {
@@ -579,25 +646,33 @@
 
  function handleTest(provider) {
   if (provider === 'local') {
+   if (state.testing.local || state.saving) return;
    if (!validateLocalURL(true)) {
     state.testResult.local = { ok: false, detail: state.fieldErrors.localURL };
-    refreshModalBody();
+    refreshTestSection('local');
     $('prefLocalBaseURL')?.focus();
     return;
    }
    state.testing.local = true;
+   state.localTest = {address:state.draft.local.baseURL.trim(), canFill:!state.draft.local.model.trim()};
+   state.models.local = [];
    state.testResult.local = null;
    refreshTestSection('local');
    state.requests.local=String(++serial);
-   post('testPreferences', {
-    token:state.requests.local,provider: 'local',
-    settings: {
-     enabled: !!state.draft.local.enabled,
-     baseURL: String(state.draft.local.baseURL || '').trim(),
-     model: String(state.draft.local.model || '').trim(),
-     context: normalizeContext(state.draft.local.context)
-    }
-   });
+   try {
+    post('testPreferences', {
+     token:state.requests.local,provider: 'local',
+     settings: {
+      enabled: !!state.draft.local.enabled,
+      baseURL: state.localTest.address,
+      model: '', // Listing models must also work while a manual ID is incomplete.
+      context: normalizeContext(state.draft.local.context)
+     }
+    });
+   } catch {
+    preferencesResult({operation:'test',provider:'local',token:state.requests.local,ok:false,
+     detail:'工作台暂时无法接收测试，请重新打开设置后重试。'});
+   }
   } else if (provider === 'dsh') {
    if (!validateDshPath()) {
     state.testResult.dsh = { ok: false, detail: state.fieldErrors.dshPath };
@@ -683,7 +758,7 @@
    state.localPreset = val;
    const preset = LOCAL_PRESETS.find(p => p.id === val);
    if (preset && preset.url) {
-    state.draft.local.baseURL = preset.url;
+    setLocalURL(preset.url);
     state.fieldErrors.localURL = '';
    }
    refreshModalBody();
@@ -692,9 +767,7 @@
   } else if (act === 'pick-model') {
    const provider = btnEl.dataset.prefProvider;
    if (provider === 'local') {
-    state.draft.local.model = val;
-    if ($('prefLocalModel')) $('prefLocalModel').value = val;
-    syncModelPickerSelection('local', val, 'prefLocalModelSelect');
+    chooseLocalModel(val);
    } else if (provider === 'dsh') {
     state.draft.dsh.model = val;
     if ($('prefDshModel')) $('prefDshModel').value = val;
@@ -733,23 +806,14 @@
   const t = e.target;
   switch (t.id) {
    case 'prefLocalBaseURL':
-    state.draft.local.baseURL = t.value;
+    setLocalURL(t.value);
     state.localPreset = detectLocalPreset(t.value);
-    if (state.fieldErrors.localURL && isLoopbackBaseURL(t.value)) {
-     state.fieldErrors.localURL = '';
-     const err = t.parentElement?.querySelector('.prefInlineError');
-     if (err) err.remove();
-    }
     for (const btnEl of document.querySelectorAll('#prefRoot [data-pref-act="local-preset"]')) {
      btnEl.setAttribute('aria-checked', String(btnEl.dataset.prefVal === state.localPreset));
     }
     break;
    case 'prefLocalModel':
-    state.draft.local.model = t.value;
-    if ($('prefLocalModelSelect')) {
-     const opts = [...$('prefLocalModelSelect').options];
-     $('prefLocalModelSelect').value = opts.some(o => o.value === t.value.trim()) ? t.value.trim() : '';
-    }
+    chooseLocalModel(t.value);
     break;
    case 'prefLocalContext':
     state.draft.local.context = normalizeContext(t.value);
@@ -781,6 +845,9 @@
    case 'prefCompact':
     state.draft.compact = !!t.checked;
     break;
+   case 'prefTrimInternal':
+    state.draft.trimInternal = !!t.checked;
+    break;
    case 'prefSupervisorOnly':
     state.draft.supervisorOnly = !!t.checked;
     break;
@@ -789,13 +856,10 @@
     break;
    case 'prefLocalEnabled':
     state.draft.local.enabled = !!t.checked;
+    dom('prefLocalCredential', credentialRow('local'));
     break;
    case 'prefLocalModelSelect':
-    if (t.value) {
-     state.draft.local.model = t.value;
-     if ($('prefLocalModel')) $('prefLocalModel').value = t.value;
-     syncModelPickerSelection('local', t.value, 'prefLocalModelSelect');
-    }
+    if (t.value) chooseLocalModel(t.value);
     break;
    case 'prefLocalContext': {
     const val = normalizeContext(t.value);
@@ -871,6 +935,9 @@
   state.credentialAfterSave='';
   state.sourcesAfterSave=false;
   state.requests={};
+  state.localRequiresToken = state.testing.local;
+  state.localTest = null;
+  state.localAuto = '';
   state.models={local:[],dsh:['deepseek-flash','deepseek-v4-pro']};
   state.draft = cloneDraft(typeof S === 'object' ? S?.preferences : null);
   state.localPreset = detectLocalPreset(state.draft.local.baseURL);
@@ -897,13 +964,25 @@
 
   if (op === 'credential') {
    if(packet.ok&&packet.preferences)S.preferences=packet.preferences;
+   if (packet.ok && provider === 'local' && state.testResult.local?.ok === false) state.testResult.local = null;
    if(ui.dialog==='preferences')refreshModalBody();
    toast(packet.detail,!packet.ok);return;
   }
   if (op === 'test' && provider) {
    if(ui.dialog!=='preferences'||(packet.token&&packet.token!==state.requests?.[provider]))return;
+   if (provider === 'local' && (!state.testing.local || state.localTest?.address !== state.draft.local.baseURL.trim()
+    || state.localRequiresToken && !packet.token)) return;
    state.testing[provider] = false;
-   if (Array.isArray(packet.models)) {
+   if (provider === 'local') {
+    const candidates = packet.ok && Array.isArray(packet.models) ? packet.models : [];
+    state.models.local = [...new Set(candidates.filter(m => typeof m === 'string').map(m => m.trim()).filter(Boolean))];
+    if (state.localTest.canFill && !state.saving && state.models.local.length === 1 && !state.draft.local.model.trim()) {
+     state.localAuto = state.draft.local.model = state.models.local[0];
+     if ($('prefLocalModel')) $('prefLocalModel').value = state.localAuto;
+     syncSourcesButton();
+    }
+    state.localTest = null;
+   } else if (Array.isArray(packet.models)) {
     state.models[provider] = packet.models.map(m => String(m ?? '').trim()).filter(Boolean);
    }
    state.testResult[provider] = {
@@ -911,6 +990,10 @@
     detail: String(packet.detail || (packet.ok ? '连接检查通过' : '连接检查失败'))
    };
    refreshTestSection(provider);
+   if (provider === 'local' && state.tab === 'local' && !document.activeElement?.matches('input,textarea,select')) {
+    // Reveal the result in a short window without moving keyboard focus.
+    $(packet.ok ? 'prefLocalModel' : 'prefLocalStatusBox')?.scrollIntoView({block:'nearest'});
+   }
    return;
   }
 
@@ -925,6 +1008,7 @@
     state.saveFeedback = null;
     if (ui.dialog==='preferences'&&state.credentialAfterSave){
      const provider=state.credentialAfterSave;state.credentialAfterSave='';
+     state.localAuto = ''; // A confirmed ID is now part of the saved settings.
      state.draft=cloneDraft(nextPrefs);refreshModalBody();post('provideCredential',{provider});
     }else if (ui.dialog==='preferences'&&showSources)openSources(false);
     else if (ui.dialog==='preferences')dismiss();

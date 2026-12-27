@@ -1,30 +1,73 @@
 #!/bin/bash
 set -euo pipefail
+# Opt in to persistent screenshots only. Keep each run separate, even if the
+# chosen directory already contains previews or belongs to another run.
+screenshots=
+if [[ -n "${SWARM_SCREENSHOTS_DIR:-}" ]]; then
+  parent="$SWARM_SCREENSHOTS_DIR"
+  [[ "$parent" == /* ]] || parent="$PWD/$parent"
+  mkdir -p "$parent"
+  screenshots="$(/usr/bin/mktemp -d "$parent/hivemind.XXXXXXXX")"
+  printf 'WebKit screenshots: %s\n' "$screenshots"
+fi
 cd "$(dirname "$0")"
-mkdir -p build
+
+# Keep the native check's nested Unix socket path short on macOS.
+scratch="$(/usr/bin/mktemp -d /tmp/hivemind-verify.XXXXXXXX)"
+readonly scratch
+child=
+cleanup() {
+  trap '' HUP INT TERM
+  if [[ -n "$child" ]]; then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  fi
+  /bin/rm -R -- "$scratch" </dev/null
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A foreground command can defer bash's signal traps until it finishes.
+check() {
+  local status=0
+  TMPDIR="$scratch" "$@" &
+  child=$!
+  wait "$child" || status=$?
+  child=
+  return "$status"
+}
+
 export PYTHONPATH="$PWD/Engine"
 export PYTHONDONTWRITEBYTECODE=1
-python3 -B -W error::ResourceWarning -m unittest discover -s Tests -p 'test_*.py'
+check python3 -B -W error::ResourceWarning -m unittest discover -s Tests -p 'test_*.py'
 if command -v node >/dev/null; then
-  for file in Web/*.js; do node --check "$file"; done
+  for file in Web/*.js; do check node --check "$file"; done
 fi
-xcrun --sdk macosx swiftc -swift-version 5 -framework AppKit -framework WebKit \
-  Tests/Render/main.swift -o build/render
-python3 -B Tests/Render/fixture.py >build/fixture.json
-python3 -B Tools/pack_web.py build/render.html
+check xcrun --sdk macosx swiftc -swift-version 5 -framework AppKit -framework WebKit \
+  Tests/Render/main.swift -o "$scratch/render"
+check python3 -B Tests/Render/fixture.py >"$scratch/fixture.json"
+check python3 -B Tools/pack_web.py "$scratch/render.html"
+render() {
+  local output=-
+  if [[ -n "$screenshots" ]]; then output="$screenshots/${4:-$1-$2}.png"; fi
+  printf 'WebKit %s %sx%s\n' "$1" "$2" "$3"
+  check "$scratch/render" "$scratch/fixture.json" "$output" "$2" "$3" "Tests/Render/$1.js"
+}
 for pair in '780 575' '1100 710' '1360 830'; do
   read -r width height <<<"$pair"
-  build/render build/fixture.json "build/interface-$width.png" "$width" "$height" Tests/Render/behavior.js
-  build/render build/fixture.json "build/canvas-$width.png" "$width" "$height" Tests/Render/canvas.js
-  build/render build/fixture.json "build/motion-$width.png" "$width" "$height" Tests/Render/motion.js
-  build/render build/fixture.json "build/metrics-$width.png" "$width" "$height" Tests/Render/instruments.js
-  build/render build/fixture.json "build/recovery-$width.png" "$width" "$height" Tests/Render/recovery.js
-  for test in conversation single-room workspace handbook markdown live preferences sources control windows balance updates; do
-    build/render build/fixture.json "build/$test-$width.png" "$width" "$height" "Tests/Render/$test.js"
+  render behavior "$width" "$height" "interface-$width"
+  render canvas "$width" "$height"
+  render motion "$width" "$height"
+  render instruments "$width" "$height" "metrics-$width"
+  for test in recovery conversation single-room workspace handbook markdown live preferences sources control windows balance updates workload keyboard_access draft_care team_canvas new_user history local_setup; do
+    render "$test" "$width" "$height"
   done
 done
-build/render build/fixture.json build/stream.png 1360 830 Tests/Render/stream.js
-python3 -B Tests/Native/run.py
+render stream 1360 830 stream
+render efficiency 1360 830
+SWARM_VERIFY_DIR="$scratch" check python3 -B Tests/Native/run.py
 ./build.sh
 /usr/bin/codesign --verify --strict --deep "build/The Hivemind.app"
 echo 'The Hivemind checks passed.'

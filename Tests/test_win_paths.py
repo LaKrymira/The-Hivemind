@@ -4,6 +4,7 @@ Windows rules are exercised on every host by patching ``winpaths.WINDOWS``; test
 need real links skip when the host cannot create them.
 """
 from contextlib import nullcontext
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -244,6 +246,55 @@ class TestSignatures(Folder):
 
 
 class TestGit(Folder):
+    def output(self, source):
+        cmd = [sys.executable, "-I", "-S", "-B", "-c", source]
+        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
+        with patch.object(project, "_git_command", return_value=(cmd, str(self.root), env, 0)):
+            return project._git(str(self.root), "diff", cap=64000)
+
+    def test_large_git_output_is_bounded_and_failed_commands_never_return_a_prefix(self):
+        script = "import sys; sys.stdout.buffer.write(b'x' * (8 * 1024 * 1024))"
+        measuring = not tracemalloc.is_tracing()
+        if measuring:
+            tracemalloc.start()
+        try:
+            self.assertEqual(self.output(script), "x" * 64000)
+            if measuring:
+                # Generous headroom for the OS pipe and Python runtime. A full
+                # capture would need at least the entire eight MiB in Python.
+                self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
+        finally:
+            if measuring:
+                tracemalloc.stop()
+        self.assertIsNone(self.output(script + "; sys.exit(2)"))
+
+    def test_git_deadline_covers_read_and_exit_after_closed_pipe(self):
+        with patch.object(project, "GIT_TIMEOUT", .2):
+            for prefix in ("", "import os; os.close(1); "):
+                with self.subTest(prefix=prefix):
+                    self.assertIsNone(self.output(prefix + "import time; time.sleep(5)"))
+
+    def test_status_keeps_only_complete_visible_rows(self):
+        (self.root / ".git").mkdir()
+        output = " M .env\x00MM doc.txt\x00?? folder/\x00 M cut"
+        with patch("project._git", return_value=output):
+            self.assertEqual(project.status(str(self.root)), {"doc.txt": "MM", "folder": "??"})
+        output = " M .env\x00" + "".join(f" M f{i}.py\x00" for i in range(500))
+        with patch("project._git", return_value=output):
+            self.assertEqual(list(project.status(str(self.root))), [f"f{i}.py" for i in range(320)])
+
+    @unittest.skipIf(NT, "Native Windows capture is already exercised above")
+    def test_async_pipe_path_on_posix(self):
+        def capture(source):
+            cmd = [sys.executable, "-I", "-S", "-B", "-c", source]
+            return asyncio.run(project._capture_windows(cmd, 4, cwd=self.root, stdin=subprocess.DEVNULL,
+                                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        script = "import sys; sys.stdout.buffer.write(b'abcdef' * 50000)"
+        self.assertEqual(capture(script), b"abcd")
+        self.assertIsNone(capture(script + "; sys.exit(2)"))
+        with patch.object(project, "GIT_TIMEOUT", .2), self.assertRaises(TimeoutError):
+            capture("import time; time.sleep(5)")
+
     def test_trusted_git_locations_only(self):
         env = {"ProgramW6432": "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)",
                "LOCALAPPDATA": "C:\\Users\\me\\AppData\\Local", "PATH": "C:\\proj"}
@@ -264,10 +315,10 @@ class TestGit(Folder):
 
         def fake(cmd, **kw):
             calls.append((cmd, kw))
-            return SimpleNamespace(returncode=0, stdout=b"")
+            return b""
         with patch.object(winpaths, "WINDOWS", windows), \
                 patch.object(winpaths, "git_executable", return_value=exe), \
-                patch.object(project.subprocess, "run", fake), \
+                patch.object(project, "_capture_git", fake), \
                 patch.dict(os.environ, {"GIT_DIR": "/elsewhere", "GIT_EXTERNAL_DIFF": "evil"}):
             self.assertEqual(project._git(str(self.root), "status"), "")
         return calls[0]
@@ -300,7 +351,7 @@ class TestGit(Folder):
         (self.root / ".git").mkdir()
         (self.root / "notes.md").write_text("plain text", encoding="utf8")
         with as_windows(), no_getuid(), patch.object(winpaths, "git_executable", return_value=None), \
-                patch.object(project.subprocess, "run", side_effect=AssertionError("ran git")):
+                patch.object(project, "_capture_git", side_effect=AssertionError("ran git")):
             self.assertIsNone(project.status(str(self.root)))
             shown = project.preview(str(self.root), "notes.md")
         self.assertEqual((shown["kind"], shown["text"]), ("当前内容", "plain text"))

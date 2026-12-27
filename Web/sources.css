@@ -1,15 +1,23 @@
 /* The Hivemind · Agent sources onboarding & selection */
 
 .modal.srcModal{
- width:min(560px,94vw);
+ width:min(584px,calc(100vw - 36px));
  max-height:calc(100vh - 36px);
 }
 .modal.srcModal #modalContent{
- padding:14px 20px 16px;
+ padding:12px 20px 14px;
 }
 .modal.srcModal .modalFoot{
- align-items:center;
+ display:grid;
+ grid-template-columns:minmax(0,1fr);
+ gap:10px;
+ padding:12px 20px 14px;
+}
+#srcActions{
+ display:flex;
  gap:8px;
+ align-items:center;
+ justify-content:flex-end;
 }
 
 #srcRoot{
@@ -23,10 +31,6 @@
  font-size:12px;
  line-height:1.5;
  color:var(--muted);
- background:color-mix(in srgb,var(--sub) 76%,var(--bg));
- border:1px solid var(--hair);
- border-radius:10px;
- padding:8px 11px;
  display:flex;
  align-items:flex-start;
  gap:8px;
@@ -65,6 +69,11 @@
 .srcRow.isSelected{
  background:color-mix(in srgb,var(--honeyBg) 42%,var(--bg));
  border-color:color-mix(in srgb,var(--gold) 45%,var(--line));
+}
+.srcRow:has(:enabled):active{
+ border-color:var(--gold);
+ background:var(--honeyBg);
+ transition-duration:50ms;
 }
 .srcRow[aria-disabled="true"]{
  cursor:default;
@@ -152,6 +161,7 @@
  min-width:0;
  display:flex;
  flex-direction:column;
+ overflow-wrap:anywhere;
  gap:2px;
 }
 .srcTitleRow{
@@ -187,15 +197,33 @@
  background:color-mix(in srgb,var(--honeyBg) 85%,var(--sub));
  color:var(--tone);
 }
+.srcRow .srcScopeTag[data-status="ready"]{background:var(--mint);color:var(--link)}
+.srcRow .srcScopeTag[data-status="missing"]{background:var(--pink);color:var(--red)}
 .srcDesc{
  font-size:11.5px;
  line-height:1.45;
  color:var(--muted);
  overflow-wrap:anywhere;
 }
-
-
-
+#srcPreview,#srcFeedbackBox{
+ min-width:0;
+ max-height:36vh;
+ overflow:auto;
+ overflow-wrap:anywhere;
+}
+#srcFeedbackBox:empty{display:none}
+.srcTeam{
+ display:grid;
+ grid-template-columns:max-content minmax(0,1fr);
+ column-gap:12px;
+ row-gap:2px;
+ font-size:12px;
+ line-height:1.5;
+ margin:0;
+}
+.srcTeam dt{color:var(--muted)}
+.srcTeam dd{margin:0}
+.srcTeam strong{color:var(--tone)}
 .srcFeedback{
  border-radius:10px;
  padding:8px 11px;
@@ -208,6 +236,8 @@
  align-items:flex-start;
  gap:7px;
  overflow-wrap:anywhere;
+ -webkit-user-select:text;
+ user-select:text;
 }
 .srcFeedback svg{
  flex:none;
@@ -234,20 +264,28 @@
 }
 
 @media(max-height:620px){
- .modal.srcModal{max-height:calc(100vh - 24px)}
  .modal.srcModal .modalHead,
- .modal.srcModal .modalFoot{padding:10px 18px}
- .modal.srcModal #modalContent{padding:11px 18px 12px}
+ .modal.srcModal .modalFoot{padding:9px 18px}
+ .modal.srcModal #modalContent{padding:9px 18px 10px}
  #srcRoot{gap:8px}
- .srcLead{padding:7px 10px;font-size:11.5px}
+ .srcLead{font-size:11.5px}
  .srcList{gap:6px}
  .srcRow{padding:7px 10px;gap:9px}
  .srcBadge{width:28px;height:28px;border-radius:8px}
 }
 @media(max-width:560px){
- .modal.srcModal{width:96vw}
+ #overlay:has(.srcModal){padding:8px}
+ .modal.srcModal{width:calc(100vw - 16px);max-height:calc(100vh - 16px)}
+ .modal.srcModal .modalHead,.modal.srcModal .modalFoot,.modal.srcModal #modalContent{padding:10px 12px}
+ .srcFootStatus{flex-basis:100%;justify-content:space-between}
+ #srcActions{flex-wrap:wrap}
+ .srcTeam{column-gap:8px}
  .srcRow{padding:8px 10px;gap:9px}
+ .srcTitleRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
+ .srcScopeTag{grid-column:2;grid-row:1}
+ .srcSub{grid-column:1/-1}
 }
+@media(max-width:400px){.srcBadge{display:none}}
 @media(prefers-reduced-motion:reduce){
  .srcRow,
  .srcCheckVisual{
@@ -257,6 +295,6 @@
 
 .srcFootStatus>span:first-child{white-space:nowrap}
 .srcLeader{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap;color:var(--muted);font-size:12px;font-weight:500;margin:0 0 0 5px}
-.srcLeader select{font-size:12.5px;width:auto;min-width:98px;max-width:143px;padding:5px 22px 5px 9px;height:30px;background-position:right 8px center;text-overflow:ellipsis}
+.srcLeader select{font-size:12.5px;width:auto;max-width:160px;padding:5px 22px 5px 9px;height:30px;background-position:right 8px center;text-overflow:ellipsis}
 .srcLeader select:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
 

@@ -3,6 +3,7 @@
 const board={
  nodes:new Map(), links:new Map(), auto:new Map(), points:{}, pending:null,
  history:[], bounds:null, gesture:null, frame:0, ghost:null, modelKey:'', spotlight:'',
+ team:null, columns:0, restoringFocus:false,
 };
 const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
@@ -15,6 +16,7 @@ function resetBoard(){
  for(const n of board.nodes.values())n.el.remove();
  $('wires').replaceChildren();
  board.nodes.clear();board.links.clear();board.auto.clear();board.history=[];
+ board.team=null;board.columns=0;
  board.pending=null;board.bounds=null;board.modelKey='';board.points={};board.spotlight='';
  ui.fit=true;ui.scale=1;ui.x=ui.y=0;ui.hidePanel=false;
 }
@@ -58,9 +60,9 @@ function worldPoint(x,y){
  const r=$('view').getBoundingClientRect();
  return [insideWorld((x-r.left-ui.ox)/ui.factor),insideWorld((y-r.top-ui.oy)/ui.factor)];
 }
-function vacant(point,taken,small=false){
- const fits=([x,y])=>!taken.some(o=>Math.abs(x-o.x)<(small?88:98)+o.w/2+10
-                            &&Math.abs(y-o.y)<(small?53:73)+o.h/2+12);
+function vacant(point,taken,small=false,size=stationSize('',small)){
+ const fits=([x,y])=>!taken.some(o=>Math.abs(x-o.x)<(size.w+o.w)/2+10
+                            &&Math.abs(y-o.y)<(size.h+o.h)/2+12);
  if(fits(point))return point;
  // Search short rings first and keep each branch near its parent.
  const [px,py]=point;
@@ -78,6 +80,53 @@ const labelUnits=value=>Array.from(value||'').reduce((n,c)=>n+(c.charCodeAt(0)<1
 function stationSize(name,small=false){
  const units=labelUnits(name),wide=units>(small?12:14);
  return {wide,w:wide?(small?214:240):(small?172:192),h:(small?112:154)+(units>22?22:0)};
+}
+// Give a large team the widest readable fit, with the lead and directory in
+// the middle. The world grid stays put while panning, zooming and dragging.
+const teamCell={w:184,h:124,dx:202,dy:146};
+function teamColumns(count,w,h){
+ const {dx,dy}=teamCell;
+ let columns=2,best=0;
+ for(let c=2;c<=count;c++){
+  const fit=Math.min(w/(c*dx),h/(Math.ceil(count/c)*dy));
+  if(fit>best){columns=c;best=fit}
+ }
+ return columns;
+}
+function placeTeam(list,columns){
+ board.columns=columns;
+ const {w,h,dx,dy}=teamCell;
+ const rows=Math.ceil(list.length/columns);
+ const center=Math.floor((rows-1)/2)*columns+Math.floor(columns/2)-1;
+ const slot=i=>[(i%columns-(columns-1)/2)*dx,(Math.floor(i/columns)-(rows-1)/2)*dy];
+ const cells=Array.from({length:rows*columns},(_,i)=>slot(i));
+ const [lead,folder]=cells.splice(center,2);
+ cells.unshift(folder,lead);
+ // Keep every unobstructed assignment. Moving one member onto another's
+ // cell should displace just that neighbour, never shift the entire team.
+ const pinned=list.map(n=>board.points[n.key]).filter(Boolean);
+ const blocked=([x,y])=>pinned.some(([a,b])=>Math.abs(x-a)<w+10&&Math.abs(y-b)<h+16);
+ const free=[],displaced=[];
+ cells.forEach((p,i)=>{
+  const n=list[i];
+  if(!n||board.points[n.key]){
+   if(n)[n.x,n.y]=board.points[n.key];
+   if(!blocked(p))free.push(p);
+  }else if(blocked(p))displaced.push(n);
+  else [n.x,n.y]=p;
+ });
+ let next=cells.length;
+ for(const n of displaced){
+  while(!free.length){
+   const p=slot(next++);
+   if(!blocked(p))free.push(p);
+  }
+  [n.x,n.y]=free.shift();
+ }
+ for(const n of list){
+  n.w=w;n.h=h;
+  if(board.gesture?.key===n.key&&board.gesture.moved)[n.x,n.y]=board.gesture.point;
+ }
 }
 function nodePlan(){
  const length=labelUnits(pathName(S.root));
@@ -131,6 +180,15 @@ function nodePlan(){
    if(!native&&working(b))links.push(['folder',key,'access']);
   }
  }
+ // The directory occupies one slot alongside the eight or more visible bees.
+ board.team=list.length>=9?list:null;
+ if(board.team){
+  const v=$('view');
+  const keepGrid=board.columns&&(!ui.fit||board.gesture);
+  placeTeam(list,keepGrid?board.columns:teamColumns(list.length,v.clientWidth,v.clientHeight));
+  return {list,links};
+ }
+ board.columns=0;
  const used=[],byKey=new Map(),placed=new Map();
  // Reserve saved positions for nodes that are restored after a relaunch.
  const occupied=list.filter(n=>board.points[n.key]).map(n=>({...n,x:board.points[n.key][0],y:board.points[n.key][1]}));
@@ -146,10 +204,10 @@ function nodePlan(){
    const y=parent&&parent.y>0?1:-1;
    const near=parent?[parent.x+side*(parent.small?198:232),parent.y+y*(20-index*135)]:[0,index%2?171:-171];
    if(!n.home&&!n.hub)placed.set(n.parent,index+1);
-   spot=n.hub?[0,0]:n.home||vacant(near,[...used,...occupied.filter(o=>o.key!==n.key)],n.small);
+   spot=n.hub?[0,0]:n.home||near;
    board.auto.set(n.key,spot);
   }
-  [n.x,n.y]=board.points[n.key]||spot;
+  [n.x,n.y]=board.points[n.key]||vacant(spot,[...used,...occupied],n.small,n);
   if(board.gesture?.key===n.key&&board.gesture.moved)[n.x,n.y]=board.gesture.point;
   byKey.set(n.key,n);used.push(n);
  }
@@ -173,10 +231,10 @@ function folderPixel(){
 }
 function station(n){
  if(n.hub){
-  const name=S.root?pathName(S.root):'选择工作间';
+  const name=S.root?pathName(S.root):'新建或打开工作间';
   const dated=labelUnits(name)>26&&name.match(/^(.+)([_-]\d{8})$/u);
   const label=dated?h(dated[1])+'<span class="hubDate">'+h(dated[2])+'</span>':h(name);
-  return `<button data-act="${S.root?'workspace':'choose'}" class="face hubFace" data-move title="${h(S.root||'打开项目文件夹')}">
+  return `<button data-act="${S.root?'workspace':'folders'}" class="face hubFace" data-move title="${h(S.root||'新建或打开工作间')}">
   <span class="folderArt">${folderPixel()}</span><span class="hubName">${label}</span>
   <span class="hubStatus">${dot(S.fs?'done':'waiting')}${!S.root?'尚未共享':S.fsPending?'正在连接文件事件':S.fs?'共享文件夹':'文件监测未连接'}</span></button>`;
  }
@@ -239,7 +297,11 @@ function graph(){
    if(el._markup!==markup){
      const action=el.contains(document.activeElement)?document.activeElement?.dataset.act:null;
      el.innerHTML=markup;el._markup=markup;
-     if(action)el.querySelector('[data-act="'+action+'"]')?.focus({preventScroll:true});
+     if(action){
+      board.restoringFocus=true;
+      (el.querySelector('[data-act="'+action+'"]:enabled')||el.querySelector('.face')).focus({preventScroll:true});
+      board.restoringFocus=false;
+     }
    }
    board.nodes.set(n.key,n);
    placeNode(n);
@@ -313,11 +375,12 @@ function updateLinks(only=''){
    const from=board.nodes.get(a),to=board.nodes.get(b);
    if(!from||!to)continue;
    const c=course(from,to,kind),active=to.b&&working(to.b);
-   const key=[c.path,active,to.b?.role,ui.selected===b].join('|');
+   const picked=ui.selected===b||!!board.team&&ui.selected===a;
+   const key=[c.path,active,to.b?.role,picked].join('|');
    if(el._shape===key)continue;
    el._shape=key;
    el.style.setProperty('--wire',roleColors[to.b?.role]||'#947557');
-   el.setAttribute('class',kind+(active?' active':'')+(b===ui.selected?' picked':''));
+   el.setAttribute('class',kind+(active?' active':'')+(picked?' picked':''));
    el.firstElementChild.setAttribute('d',c.path);
    if(kind==='step'){
      const t=.54;
@@ -341,37 +404,73 @@ function extents(){
 function positionGraph(){
  const v=$('view'),w=v.clientWidth,h=v.clientHeight;
  if(!w||!h)return;
+ if(board.team&&ui.fit&&!board.gesture){
+  const columns=teamColumns(board.team.length,w,h);
+  if(columns!==board.columns){
+   placeTeam(board.team,columns);
+   for(const n of board.team)placeNode(n);
+   updateLinks();
+  }
+ }
  const bounds=board.bounds=extents();
  const {left,top,right,bottom}=bounds;
  const fit=Math.min(1.26,(w-12)/(right-left),(h-6)/(bottom-top));
  ui.factor=ui.fit?Math.max(.005,fit):clamp(ui.scale,.005,2.4);
  const f=ui.factor;
- $('graph').classList.toggle('dense',f<.87);
+ const graph=$('graph');
+ graph.classList.toggle('dense',f<.87);
+ graph.classList.toggle('team',!!board.team);
+ graph.classList.toggle('overview',!!board.team&&f<.8);
+ graph.classList.toggle('miniMap',!!board.team&&f<.58);
+ if(board.team)graph.style.setProperty('--labelScale',clamp(1/f,1,2.4).toFixed(2));
  if(ui.fit){
   ui.x=-(left+right)*f/2;ui.y=-(bottom+top)*f/2;
  }else if(!board.gesture?.key){
   ui.x=clamp(ui.x,44-w/2-right*f,w/2-44-left*f);
   ui.y=clamp(ui.y,44-h/2-bottom*f,h/2-44-top*f);
  }
- ui.ox=Math.round(w/2+ui.x);ui.oy=Math.round(h/2+ui.y);
- $('graph').style.transform=`translate3d(${ui.ox}px,${ui.oy}px,0) scale(${f})`;
+ ui.ox=w/2+ui.x;ui.oy=h/2+ui.y;
+ graph.style.transform=`translate3d(${ui.ox}px,${ui.oy}px,0) scale(${f})`;
  const pattern=document.querySelector('.pattern');
  pattern.style.backgroundPosition=`${ui.ox%22}px ${ui.oy%22}px`;
- dom('zoom',ib('zoomOut','minus',onWindows()?'缩小画布 · Ctrl+-':'缩小')+btn('resetZoom',Math.round(f*100)+'%','','scale',onWindows()?'原始大小 · Ctrl+0':'原始大小')+ib('zoomIn','plus',onWindows()?'放大画布 · Ctrl++':'放大')+'<div class="vr"></div>'+ib('fit','expand','适应画布'));
+ // Only change the reading. Replacing all four buttons on each keypress
+ // loses keyboard focus and interrupts consecutive zoom operations.
+ dom('zoom',ib('zoomOut','minus',onWindows()?'缩小画布 · Ctrl+-':'缩小')+btn('resetZoom','100%','','scale',onWindows()?'原始大小 · Ctrl+0':'原始大小')+ib('zoomIn','plus',onWindows()?'放大画布 · Ctrl++':'放大')+'<div class="vr"></div>'+ib('fit','expand','适应画布'));
+ const scale=$('zoom').querySelector('.scale'),reading=Math.round(f*100)+'%';
+ if(scale.textContent!==reading||!scale.hasAttribute('aria-description')){
+  scale.textContent=reading;scale.setAttribute('aria-description','当前缩放 '+reading);
+ }
+ const arrange=$('arrange');
+ const action=arrange.contains(document.activeElement)&&document.activeElement.dataset.act;
  dom('arrange',ib('arrange','grid','自动排列并适应画布')+(board.history.length?ib('undo','undo',onWindows()?'撤销上一次移动或排列 · Ctrl+Z':'撤销上一次移动或排列'):''));
+ if(action&&!arrange.contains(document.activeElement)){
+  (arrange.querySelector('[data-act="'+action+'"]')||arrange.firstElementChild).focus({preventScroll:true});
+ }
 }
-function revealNode(n){
+function revealNode(n,focus=false){
  const rect=$('view').getBoundingClientRect(),x=n.x*ui.factor+ui.ox,y=n.y*ui.factor+ui.oy;
- if(Math.min(x,rect.width-x)<n.w/2*ui.factor||Math.min(y,rect.height-y)<n.h/2*ui.factor){
-  ui.fit=false;ui.scale=ui.factor;ui.x=-n.x*ui.factor;ui.y=-n.y*ui.factor;positionGraph();
+ const width=n.w+(focus?14:0),height=n.h+(focus?(n.count?32:10):0);
+ if(Math.min(x,rect.width-x)<width/2*ui.factor||Math.min(y,rect.height-y)<height/2*ui.factor){
+  ui.fit=false;ui.scale=Math.min(ui.factor,rect.width/width,rect.height/height);
+  ui.x=-n.x*ui.scale;ui.y=-n.y*ui.scale;positionGraph();
  }
 }
 function manualCamera(){ui.fit=false;ui.scale=ui.factor||1}
-function zoomBy(factor,x=0,y=0){
+function zoomBy(factor,x,y){
  if(board.gesture)return;
  const old=ui.factor||1, next=clamp(old*factor,.005,2.4);
+ // Pointer gestures keep their world point. The toolbar follows a visible
+ // selection, nudging it inward just enough to keep the label on screen.
+ const n=x==null&&board.nodes.get(ui.selected),v=$('view');
  ui.fit=false;ui.scale=next;
- ui.x=x+(ui.x-x)*next/old;ui.y=y+(ui.y-y)*next/old;
+ if(n&&Math.abs(n.x*old+ui.x)<v.clientWidth/2&&Math.abs(n.y*old+ui.y)<v.clientHeight/2){
+  const mx=Math.max(0,(v.clientWidth-n.w*next)/2-5),my=Math.max(0,(v.clientHeight-n.h*next)/2-5);
+  ui.x=clamp(n.x*old+ui.x,-mx,mx)-n.x*next;
+  ui.y=clamp(n.y*old+ui.y,-my,my)-n.y*next;
+ }else{
+  x??=0;y??=0;
+  ui.x=x+(ui.x-x)*next/old;ui.y=y+(ui.y-y)*next/old;
+ }
  positionGraph();
 }
 function zoomAt(e,factor){
@@ -459,6 +558,11 @@ function bindCanvas(){
  v.addEventListener('lostpointercapture',lost);document.addEventListener('pointercancel',lost);
  window.addEventListener('blur',()=>stopGesture(true));
  v.addEventListener('keydown',keyboardMove);
+ v.addEventListener('focusin',e=>{
+  if(board.gesture||board.restoringFocus)return;
+  const node=board.nodes.get(e.target.closest('[data-node]')?.dataset.node);
+  if(node)revealNode(node,true);
+ });
  v.addEventListener('wheel',e=>{
   e.preventDefault();
   if(board.gesture)return;

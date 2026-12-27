@@ -39,7 +39,7 @@
 #switch button{min-width:65px;border-radius:8px;padding:5px 10px}
 #team{width:32px;height:32px;border:1px solid var(--line);border-radius:10px;background:var(--glass);box-shadow:0 1px 2px #45330c08}
 #team:hover{color:var(--ink);border-color:var(--soft)}
-#view{outline:none;flex:1;min-height:0;overscroll-behavior:none}
+#view{outline:none;flex:1;min-height:0;overscroll-behavior:none;overflow:clip}
 #view:focus-visible{box-shadow:inset 0 0 0 2px #e7b24355}
 #view.dragging,#view.dragging *{cursor:grabbing!important}
 #graph,#cast,#wires,#traffic{transform-origin:0 0;position:absolute;left:0;top:0;overflow:visible}
@@ -314,6 +314,54 @@
 #graph.dense .smallCard .job{font-size:12px}
 #graph.dense .nodeActions .icon{height:30px;min-width:30px}
 #graph.dense .nodeActions{right:-7px}
+
+/* Large teams keep a readable name and live status at overview scale. The
+   full description stays on the button for keyboard and pointer inspection. */
+#graph.team .perch,#graph.team .folderArt{height:auto;flex:1;min-height:0;width:86px}
+#graph.team .halo{width:67px;height:63px}
+#graph.team .sprite{width:62px;margin-bottom:2px}
+#graph.team .king .sprite{width:72px}
+#graph.team .folderPixel{width:71px}
+#graph.team .zzz{top:2px;right:-3px}
+#graph.team .spark:before{top:4px;right:5px}
+#graph.team .finished{bottom:8px;right:9px}
+#graph.team .plate{width:100%;padding:7px 10px;gap:4px}
+#graph.team .identity b,#graph.team .hubName{
+ display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-wrap:nowrap}
+#graph.team .hubDate{display:inline}
+#graph.team .nodeActions{
+ top:2px;left:0;right:0;flex-direction:row;justify-content:space-between;pointer-events:none}
+#graph.team .nodeActions .icon{
+ --target:clamp(27px,calc(24px * var(--labelScale)),58px);
+ min-width:var(--target);height:var(--target)}
+#graph.team .station:is(:hover,:focus-within,.chosen):not(.moving) .nodeActions .icon{pointer-events:auto}
+#graph.team.overview .plate{
+ display:grid;grid-template-columns:1fr 1fr;justify-content:center;
+ padding:5px 6px;gap:2px 8px;min-width:0}
+#graph.team.overview .identity{display:contents}
+#graph.team.overview .identity b,#graph.team.overview .hubName{
+ grid-column:1/-1;text-align:center;line-height:1.17;font-size:calc(12px * var(--labelScale))}
+#graph.team.overview .condition,#graph.team.overview .hubStatus,#graph.team.overview .job{
+ font-size:calc(10px * var(--labelScale));line-height:1.25;justify-content:center}
+#graph.team.overview .job{grid-column:1;grid-row:2;justify-content:end}
+#graph.team.overview:not(.miniMap) .condition{justify-content:start}
+#graph.team.overview .job>:not(.roleName){display:none}
+#graph.team.miniMap .job{display:none}
+#graph.team.miniMap .plate{grid-template-columns:100%;gap:1px;padding-block:3px}
+#graph.team.miniMap .sprite{width:52px;margin-bottom:0}
+#graph.team.miniMap .king .sprite,#graph.team.miniMap .folderPixel{width:58px}
+#graph.team.miniMap .halo{width:55px;height:49px}
+#graph.team.miniMap .nodeActions{top:-5px;left:-4px;right:-4px}
+#graph.team.miniMap .nodeActions .icon svg{width:29px;height:29px}
+#graph.team.miniMap .condition svg{width:21px;height:21px}
+#graph.team.miniMap .dot{width:10px;height:10px}
+#graph.team.miniMap .hubStatus{font-size:21px}
+#graph.team #cast .station:not(:is(.chosen,:hover,:focus-within,.moving)) :is(.bee,.up,.down,.zzz),
+#graph.team #cast .dot.running::after,
+#graph.team #wires .active .route{animation:none}
+#graph.team #wires g:not(.active,.picked,.branch){opacity:.22}
+#graph.team #wires .active:not(.picked){opacity:.65}
+#graph.team #wires .access:not(.picked){opacity:.16}
 @media(max-height:630px){
  #layout{--feedH:148px}
  .providerEntry{min-height:31px;height:31px}

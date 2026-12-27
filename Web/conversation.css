@@ -130,18 +130,80 @@
 }
 
 
-.intentChoice{display:flex;border-radius:10px;padding:3px;background:var(--sub);gap:3px;margin:12px 0 4px}
+.followScope{margin:10px 0;font-size:12px;color:var(--muted)}
+.followScope label{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--ink);padding:6px 0 2px}
+.followScope small{display:block;margin-left:22px;font-size:11.5px}
+.supervisorBrief{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin:12px 0}
+.supervisorBrief :is(svg,b){color:var(--tone);flex:none}
+.dispatchOptions{display:grid;gap:7px;margin-top:12px}
+.dispatchOption{display:flex;align-items:center;gap:16px}
+.dispatchOption>b{font-size:12.5px;font-weight:560}
+.intentChoice{display:flex;flex:1;min-width:0;border-radius:10px;padding:3px;background:var(--sub);gap:3px}
 .intentChoice label{position:relative;flex:1;min-width:0;cursor:pointer;margin:0}
 .intentChoice input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
-.intentChoice span{display:block;padding:6px;text-align:center;font-size:12.5px;font-weight:560;border-radius:7px;color:var(--muted)}
+.intentChoice span{display:block;padding:6px;text-align:center;font-size:12.5px;font-weight:560;border-radius:7px;color:var(--muted);pointer-events:none}
 .intentChoice input:checked+span{background:var(--bg);box-shadow:0 1px 4px #2318061a;color:var(--ink)}
 .intentChoice input:focus-visible+span{outline:2px solid var(--gold)}
-.intentChoice input:active+span{background:var(--hair)}
+.intentChoice input:enabled:hover:not(:checked)+span{color:var(--ink)}
+.intentChoice input:enabled:active+span{background:var(--hair);transform:scale(.98)}
+.intentChoice input:disabled{cursor:default}
+.intentChoice input:disabled+span{opacity:.58}
 #modalContent .intentHint{font-size:12px;line-height:1.5;min-height:19px;margin:8px 0;color:var(--muted)}
+#modalContent .supervisorBrief~.intentHint{min-height:36px}
+.dispatchOptions~.autoRoster:has(>.autoChoice:nth-child(6)){max-height:clamp(178px,34vh,340px);overflow-y:auto}
 #modalContent .intentHint.warning{color:var(--red)}
+@media(max-height:650px){
+ .modal:has(.dispatchOptions){max-height:calc(100vh - 24px)}
+ .modal:has(.dispatchOptions) :is(.modalHead,.modalFoot){padding-block:10px}
+ #modalContent:has(.dispatchOptions){padding-block:10px 8px}
+ #modalContent .dispatchOptions~p.fine{line-height:1.45;margin-bottom:0}
+ #modalContent:has(.dispatchOptions) :is(.autoRoster,.supervisorBrief){margin-block:8px}
+ .dispatchOptions{margin-top:8px;gap:5px}
+ .dispatchOptions~.autoRoster .autoChoice{padding-block:5px}
+}
+@media(prefers-reduced-motion:reduce){.intentChoice input:enabled:active+span{transform:none}}
 .taskEvidence{display:grid;gap:3px;font-size:11.5px;line-height:1.5;margin:5px 0 7px 7px;color:var(--muted)}
 .taskEvidence:not(.full)>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskEvidence.full{font-size:12px;margin:13px 0;overflow-wrap:anywhere}
+.runProgress .barMeter i{background:var(--gold)}
+.runGoal summary>.clip{display:inline-block;vertical-align:middle;width:calc(100% - 22px);font-size:14px;color:var(--ink)}
+.runStep .stepPreview{font-weight:450;font-size:12.5px;flex:1}
+.runStep :is(b,small){flex:none;max-width:36%}
+.memberWork{margin:0 0 7px;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.memberWork table{border-spacing:0;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;text-align:center}
+.memberWork :is(th,td){padding:5px 1px}
+.memberWork th{text-align:inherit;font-size:11px;font-weight:500}
+.memberWork th:first-child{text-align:left;padding-left:3px}
+.memberWork thead th:nth-child(n+2){width:2.8em}
+.memberWork thead th:nth-child(5){width:6.2em}
+.memberWork tbody th{color:var(--ink);font-size:inherit;font-weight:600}
+.memberWork tbody tr:not(.workNoteRow)>*{border-top:1px solid var(--line)}
+.memberWork .workNoteRow td{padding:0 3px 5px;font-size:11px;text-align:left}
+.workNote.waiting{color:var(--tone)}
+.workNote.error{color:var(--red)}
+.memberWork.full{margin:15px 0;font-size:12.5px}
+.workHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:9px;color:var(--ink)}
+.workHead small{margin-left:auto;font-size:12px;color:var(--muted)}
+.memberWork.full table{border:1px solid var(--line);border-radius:12px;overflow:hidden;-webkit-user-select:text;user-select:text}
+.memberWork.full :is(th,td){padding:8px 6px}
+.memberWork.full th{font-size:12px}
+.memberWork.full thead{background:var(--inset)}
+.memberWork.full thead th:nth-child(n+2){width:4.5em}
+.memberWork.full thead th:nth-child(5){width:7em}
+.memberWork.full thead th:nth-child(6){width:30%}
+.memberWork.full :is(th,td):first-child{padding-left:12px}
+.memberWork.full :is(th,td):last-child{text-align:left;padding-inline:12px}
+.memberWork.full tbody th span{display:inline-block;max-width:calc(100% - 80px);vertical-align:middle}
+.memberWork.full tbody th .role{margin-left:7px;max-width:none}
+.memberWork.full .workSubject{margin-top:3px;font-size:11.5px;font-weight:450;color:var(--muted)}
+.memberWork.full p{font-size:11.5px;margin-top:6px;overflow-wrap:anywhere}
+.memberWork.full details{padding:6px 0 0}
+.memberWork.full summary{font-size:12px;font-weight:500}
+.compactNotice{color:var(--muted);font-size:11.5px;line-height:1.5;margin:0 3px 7px}
+.retiredStep{display:flex;align-items:center;gap:7px;padding:9px 3px}
+.runFold .retiredStep{border-top:1px solid var(--line)}
+.runSteps .retiredStep{padding:11px 0 11px 16px;border-bottom:1px solid var(--hair)}
+.retiredStep .runStep{width:100%}
 .stepGoal{font-size:12px;line-height:1.55;overflow-wrap:anywhere;color:var(--muted);margin:7px 0}
 .stepGoal b{font-weight:580;color:var(--ink);margin-right:4px}
 

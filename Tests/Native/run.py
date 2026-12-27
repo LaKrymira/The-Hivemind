@@ -5,6 +5,7 @@ import platform
 import plistlib
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -105,8 +106,9 @@ def run(stage):
                SWARM_STUDIO_HOME=str(home), SWARM_NATIVE_DIR=str(stage),
                SWARM_QUOTA_ONLY='1' if '--quota-only' in sys.argv else '0')
     if '--quota-preview' in sys.argv:
-        target = ROOT / 'build' / ('native-test-' + secrets.token_hex(5))
-        target.mkdir(mode=0o700)
+        output = Path(os.environ.get('SWARM_SCREENSHOTS_DIR') or tempfile.gettempdir()).resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        target = tempfile.mkdtemp(prefix='native-preview-', dir=output)
         env['SWARM_QUOTA_PREVIEW'] = str(target)
         print('Panel previews:', target, flush=True)
     try:
@@ -129,10 +131,14 @@ def run(stage):
 if __name__ == '__main__':
     if platform.system() != 'Darwin' or sys.version_info < (3, 11):
         raise SystemExit('Requires macOS and Python 3.11+')
-    (ROOT / 'build').mkdir(exist_ok=True)
-    # Use a private, short socket path even when the source folder is deeply nested.
-    stage = Path(tempfile.mkdtemp(prefix='native-test-swarm-', dir='/tmp')).resolve()
-    try:
-        run(stage)
-    finally:
-        shutil.rmtree(stage)
+
+    # Unwind subprocess.run and the private stage on terminal or CI cancellation.
+    def cancelled(signum, frame):
+        raise SystemExit(128 + signum)
+
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, cancelled)
+    # The standalone check also needs a short path for its Unix socket.
+    parent = os.environ.get('SWARM_VERIFY_DIR') or '/tmp'
+    with tempfile.TemporaryDirectory(prefix='native-test-swarm-', dir=parent) as stage:
+        run(Path(stage).resolve())

@@ -2,7 +2,7 @@ const check=(value,msg)=>{if(!value)throw new Error(msg)};
 const me=S.bees[1], other=S.bees[2], id=me.id;
 const now=Date.now();
 const long="这是一条只供离线界面测试的长消息。".repeat(63);
-const snap={...S,busy:true,messages:Array.from({length:150},(_,i)=>({id:'t'+i,text:long,at:now-100*i,from:other.id,name:other.name,to:"flow"})),events:Array.from({length:260},(_,i)=>({id:'e'+i,bee:other.id,text:'任务更新 '+i,kind:'activity',at:now-i*100}))};
+const snap={...S,busy:true,messages:Array.from({length:150},(_,i)=>({id:'t'+i,text:long,at:now-100*i,from:other.id,name:other.name,to:"user"})),events:Array.from({length:260},(_,i)=>({id:'e'+i,bee:other.id,text:'任务更新 '+i,kind:'activity',at:now-i*100}))};
 Object.assign(me,{status:"running",stream:"正在生成",turn:"stream-test"});
 window.receive(snap);
 const box=$('inbox'), input=$('prompt'), tip=$('stream-'+id), first=box.querySelector('.chatItem'),event=$('rows').firstElementChild;

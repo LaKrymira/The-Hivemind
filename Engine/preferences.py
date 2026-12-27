@@ -52,10 +52,11 @@ def validated(raw, *, saving=False):
     check(type(raw) is dict, "设置格式无效。")
     color = raw.get("accent", "honey")
     check(color in ("honey", "mint", "iris"), "请选择强调色。")
-    for key in ("supervisorOnly", "privateMode", "compact"):
+    for key in ("supervisorOnly", "privateMode", "compact", "trimInternal"):
         check(key not in raw or type(raw[key]) is bool, "开关值无效。")
     sources = normalize_sources(raw["sources"]) if "sources" in raw else None
     return dict(sources=sources, supervisorOnly=raw.get("supervisorOnly", True),
+                trimInternal=raw.get("trimInternal", True),
                 privateMode=raw.get("privateMode", False), compact=raw.get("compact", False), accent=color,
                 **{k:settings_for(k, raw.get(k, {}), require_model=saving) for k in EXTRA})
 
@@ -115,6 +116,8 @@ class Preferences(SourceSelection):
         self.preference_file = self.store.directory / "preferences.json"
         self.keys = {}
         self.model_lists = {}
+        self.local_checks = {}
+        self.probe_serial = 0
         self.preference_error = ""
         try:
             self.preferences = validated(json.loads(self.preference_file.read_text("utf8")))
@@ -207,6 +210,28 @@ class Preferences(SourceSelection):
             spec.update(settings=cfg, write=False, session="", attached=False)
         return spec
 
+    def reset_local_checks(self):
+        self.probe_serial += 1
+        self.local_checks.clear()
+        self.model_lists.clear()
+
+    async def probe_local(self, cfg):
+        # An explicit GET is not evidence that this model can run an inference.
+        # A late result must never resurrect a previous endpoint or credential.
+        self.probe_serial += 1
+        serial, url = self.probe_serial, cfg["baseURL"]
+        ids = None
+        try:
+            ids = await local.list_models(cfg | dict(apiKey=self.key_for("local", cfg)))
+        finally:
+            if self.probe_serial == serial and not self.closed:
+                self.local_checks = {url:dict(status="responded" if ids is not None else "failed", at=stamp())}
+                self.model_lists = {url:ids} if ids is not None else {}
+                self.sync_extras()
+                self.changed(False)
+        check(serial == self.probe_serial, "模型设置已更新，请重新测试。")
+        return ids
+
     def sync_extras(self):
         # key_for also verifies that the approved runtime still matches.
         binding = (self.keys.get("dsh") if self.source_enabled("dsh") and
@@ -236,6 +261,8 @@ class Preferences(SourceSelection):
             models.extend({"id":i,"label":i} for i in dict.fromkeys(ids) if i)
             self.providers[name] = dict(available=not problem, models=models, actions=[], defaultModel=default, sessions=[],
                                         detail=problem or detail, checkedAt=stamp(), configured=True)
+            if name == "local" and (probe := self.local_checks.get(cfg["baseURL"])):
+                self.providers[name]["probe"] = probe
 
 
     async def preference_command(self, action, params):
@@ -247,10 +274,7 @@ class Preferences(SourceSelection):
             if op == "test":
                 cfg = settings_for(name, params.get("settings"))
                 if name == "local":
-                    ids = await local.list_models(cfg | dict(apiKey=self.key_for(name, cfg)))
-                    self.model_lists = {cfg["baseURL"]:ids}
-                    self.sync_extras()
-                    self.changed(False)
+                    ids = await self.probe_local(cfg)
                     packet.update(models=ids, detail=f"服务已响应 · {len(ids)} 个可选模型" if ids
                                   else "服务已响应，未列出模型。可以手动输入 ID。")
                 else:
@@ -289,6 +313,8 @@ class Preferences(SourceSelection):
                         self.keys[name] = (destination, value)
                     else:
                         self.keys.pop(name, None)
+                    if name == "local":
+                        self.reset_local_checks()
                     changed = [name]
                     packet["detail"] = "仅本次启动有效。" if value else "本次密钥已移除。"
                 self.sync_extras()

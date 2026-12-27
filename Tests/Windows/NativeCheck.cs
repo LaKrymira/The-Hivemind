@@ -126,12 +126,12 @@ internal sealed partial class MainWindow
         var core = web.CoreWebView2!;
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
         await UntilAsync("assembly version before setup",
-            "!S.root && S.appUpdate?.current==='1.5.2' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
+            "!S.root && S.appUpdate?.current==='1.6.0' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
         ActivateEngine(false);
         ActivateEngine(true);
         await Run("post('ready',{appVersion:'99.0.0'}); post('setAutoUpdate',{enabled:false})");
         await UntilAsync("trusted version and update toggle without a workspace",
-            "!S.root && S.appUpdate.current==='1.5.2' && S.appUpdate.automatic===false");
+            "!S.root && S.appUpdate.current==='1.6.0' && S.appUpdate.automatic===false");
         var updateFile = Path.Combine(dataDir, "updates.json");
         bool? SavedAutomatic() => JsonNode.Parse(File.ReadAllText(updateFile))?["automatic"]?.GetValue<bool>();
         if (SavedAutomatic() != false) throw new InvalidDataException();
@@ -148,9 +148,22 @@ internal sealed partial class MainWindow
             """);
         await UntilAsync("save model without making a call",
             "!ui.dialog && S.preferences.local.model==='offline-fixture' && S.providers.local.available");
+        await UntilAsync("local setup distinguishes configuration from a successful probe",
+            "S.preferences.trimInternal && S.preferences.supervisorOnly && " +
+            "!S.providers.local.probe && $('links').textContent.includes('已配置') && " +
+            "document.querySelector('.welcome')?.textContent.includes('文字')");
+        await Run("team(); document.querySelector('[data-act=showSkill]').click()");
+        await UntilAsync("bundled supervisor instructions via the Windows bridge",
+            "ui.dialog==='supervisorSkill' && $('modalContent').textContent.includes('分工') && " +
+            "$('modalContent').textContent.includes('验收') && !$('modalContent').textContent.includes('从桌面接入')");
+        await Run("dismiss(); document.querySelector('.welcome [data-act=draft]').click(); $('send').click()");
+        await UntilAsync("first project draft and two-person policy, no inference",
+            "ui.dialog==='confirm' && $('prompt').value.includes('新项目') && " +
+            "document.querySelector('[name=teamwork][value=shared]')?.disabled===false && !S.busy");
+        await Run("dismiss(); $('prompt').value=''; sendState()");
         await Run("$('preferences').click(); $('prefTab-updates').click()");
         await UntilAsync("update settings reject non-boolean toggles",
-            "$('prefPanel-updates')?.textContent.includes('1.5.2') && S.appUpdate.automatic===false && " +
+            "$('prefPanel-updates')?.textContent.includes('1.6.0') && S.appUpdate.automatic===false && " +
             "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease')");
         await Run("$('prefCheckUpdate').click()");
         await UntilAsync("manual update check reports offline mode",

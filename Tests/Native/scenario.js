@@ -78,7 +78,14 @@ window.nativeCheck = {
                     'startup UI missing project or roles');
         requireThat(document.querySelectorAll('#graph [data-card]').length === 4, 'initial cards');
         requireThat(S.preferences.sources.join(',')==='codex,gravity,cage','sources not retained');
-        click('#preferences');click('#prefSupervisorOnly');click('[data-pref-act="save"]');
+        requireThat(S.preferences.supervisorOnly && S.preferences.trimInternal, 'safe retention defaults');
+        team();click('[data-act="showSkill"]');
+        await wait(()=>ui.dialog==='supervisorSkill' && $('modalContent').textContent.includes('验收'),
+                   'supervisor skill in signed host');
+        click('#overlay [data-act="team"]');click('[data-act="historyPreview"]');
+        await wait(()=>$('toast').textContent.includes('没有可精简'), 'read-only history preview');
+        dismiss();
+        click('#preferences');click('#prefSupervisorOnly');click('#prefTrimInternal');click('[data-pref-act="save"]');
         await wait(()=>!ui.dialog && !S.preferences.supervisorOnly,'enable direct member chat for legacy scenarios');
     },
     async updates(current) {
@@ -329,7 +336,7 @@ window.nativeCheck = {
         await wait(() => S.files.some(f => f.path === 'current.txt'), 'second watcher');
         requireThat(!S.files.some(f => f.path === 'old.txt'), 'first watcher still active');
         click('#folder');
-        click('#popover [data-act="recent"][data-id="' + S.recent.indexOf(first) + '"]');
+        click('#popover [data-act="recent"][data-id="' + CSS.escape(first) + '"]');
         await wait(() => ready(first), 'restore first workspace');
         const cage = S.bees.find(b=>b.provider==='cage');
         requireThat(cage?.model==='claude-opus-5-6' && cage.usage?.model===cage.model,'restored Opus selection and report');

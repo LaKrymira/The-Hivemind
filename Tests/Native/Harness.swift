@@ -44,7 +44,13 @@ private extension AppDelegate {
                 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                 guard let version, version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options:.regularExpression) != nil
                     else { fail("bundled version") }
+                try await js("Background window does not check for updates",
+                             "if (S.appUpdate.status !== 'idle' || S.appUpdate.checkedAt) throw new Error('background check');")
+                // This isolated app cannot take focus. Simulate the native transition
+                // through the same engine command as a real foreground window.
+                bridge.post(["action":"updateForeground", "active":true])
                 try await js("GitHub release check, toggle and manual refresh", "await nativeCheck.updates('\(version)');")
+                bridge.post(["action":"updateForeground", "active":false])
                 try await js("Top usage bar visibility, filter and restore", "await nativeCheck.instruments();")
                 guard defaults.string(forKey:"metricsMode") == "open",
                       defaults.string(forKey:"metricsContent") == "all" else { fail("metrics preferences") }

@@ -180,9 +180,10 @@ class Plans(unittest.TestCase):
                 self.parse(tasks)
 
     def test_lengths_and_count_boundaries(self):
-        steps = [dict(id=str(i), member="Bee1", task=f"任务 {i}") for i in range(8)]
-        self.assertEqual(len(self.parse(steps)["tasks"]), 8)
-        with self.assertRaises(ValueError):
+        steps = [dict(id=str(i), member="Bee1", task=f"任务 {i}") for i in range(16)]
+        steps[-1]["after"] = [s["id"] for s in steps[:-1]]
+        self.assertEqual(len(self.parse(steps)["tasks"]), 16)
+        with self.assertRaisesRegex(ValueError, "最多 16 步"):
             self.parse(steps + [self.t1])
         self.parse([self.t1 | dict(task="a" * 1500, id="t" * 32)], summary="a" * 320)
         self.parse([], answer="a" * 24000)

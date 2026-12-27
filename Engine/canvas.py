@@ -134,6 +134,11 @@ class Canvas:
         ref = event.get("ref")
         key = (ident,turn,self.member(ident).get("session",""),str(ref or "")[:240],op,path)
         row = self.file_refs.get(key) if ref else None
+        # Count a tool receipt before updating or evicting its canvas row.
+        # Pending requests, passive sessions and disk observations carry no credit.
+        workload = getattr(self, "workload", None)
+        if workload and ident in self.live_tasks and op != "read" and phase != "request":
+            workload.receipt(ident, info, path, phase, row)
         if row:
             if phase in ("done","failed") and row["phase"]!=phase:
                 row.update(phase=phase,updated=when)

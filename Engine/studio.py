@@ -18,15 +18,20 @@ from roster import starter
 from sources import DESKTOP, WINDOWS
 from balance import AccountBalance
 from updates import ReleaseUpdates
+from supervisor import BRIEFING
+from onboarding import source_hints
+from history import bound_messages, trim_history
 
 
 class Studio(Preferences, Workflow, Canvas):
     def __init__(self, send, store=None, modules=None, *, interactive=False, balance_reader=None,
                  update_reader=None):
         self.interactive = interactive
+        self._source_hints = source_hints() if interactive else {}
         self.send = send
         self.store = store or Store()
         self.load_preferences()
+        self.workload = None
         self.books = Books(self.store.directory)
         self.briefs = {}
         self.modules = modules or {}
@@ -40,6 +45,7 @@ class Studio(Preferences, Workflow, Canvas):
         self.providers = {}
         self.balance = AccountBalance(lambda: self.changed(False), balance_reader)
         self.updates = ReleaseUpdates(self.store.directory, self._update_changed, update_reader)
+        self._update_active = False
         self.sync_extras()
         self.gravity_watch = None
         self.gravity_pending = False
@@ -83,6 +89,11 @@ class Studio(Preferences, Workflow, Canvas):
         if not self.closed:
             self.send(dict(type="appUpdate", appUpdate=update))
 
+    def _update_foreground(self, active):
+        # Native focus and onboarding are independent of workspace selection.
+        self._update_active = active is True
+        self.updates.set_foreground(self._update_active and not self.needs_setup)
+
     @property
     def root(self):
         return self.state["path"]
@@ -105,8 +116,10 @@ class Studio(Preferences, Workflow, Canvas):
         return b
 
     def live(self, ident):
-        return self.runtime.setdefault(ident, dict(status="idle", stream="", summary="", queued=0,
-                                                   start=0, end=0, observing=False))
+        if ident not in self.runtime:
+            self.runtime[ident] = dict(status="idle", stream="", summary="", queued=0,
+                                       start=0, end=0, observing=False)
+        return self.runtime[ident]
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -124,6 +137,10 @@ class Studio(Preferences, Workflow, Canvas):
         loop = asyncio.get_running_loop()
         # Event-triggered coalescing. No timers are scheduled when idle.
         if not self.snapshot_handle:
+            if self.stream_handle:
+                # The snapshot already carries each live tail. Its pending
+                # stream callback would only wake the loop to discard it.
+                self._reset_streams()
             self.snapshot_handle = loop.call_later(.07, self.flush)
         if save and self.root and not self.save_handle:
             self.save_handle = loop.call_later(.25, self.save)
@@ -176,6 +193,7 @@ class Studio(Preferences, Workflow, Canvas):
             providers["dsh"] = providers["dsh"] | dict(balance=self.balance.public)
         return dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
                     appUpdate=self.updates.public if self.updates.current else None,
+                    sourceHints=self._source_hints if not self.root or self.needs_setup else {},
                     preferences=self.public_preferences(),
                     approvals=[p[0] for p in self.pending.values()], busy=bool(self.jobs) or self.stopping,
                     configuring=self.configuring, paused=not self.gate.is_set(), swarming=bool(self.pipeline),
@@ -214,6 +232,11 @@ class Studio(Preferences, Workflow, Canvas):
         self.send(dict(type="notice", text=clean(text, 1000), error=error))
 
     def record(self, kind, text, ident="", detail="", **extra):
+        if (kind == "child" and ident in self.live_tasks and self.live(ident).get("flowId")):
+            extra["run"] = self.live(ident)["flowId"]
+        if self.preferences["trimInternal"] and kind in ("start", "done", "plan", "child", "chat"):
+            # The transcript, pending queue or child already owns this text.
+            detail = ""
         row = dict(at=stamp(), id=uid(), bee=ident, kind=kind, text=clean(text, 220), detail=clean(detail, 1400), **extra)
         items = self.state["events"]
         items.append(row)
@@ -240,9 +263,7 @@ class Studio(Preferences, Workflow, Canvas):
                "text": clean(text, 30000), "replyTo": ""} | extra
         items = self.state["messages"]
         items.append(msg)
-        del items[:-160]
-        while sum(len(m["text"]) for m in items) > 180000:
-            items.pop(0)
+        bound_messages(self.state, self.runtime, self.pipeline["id"] if self.pipeline else "")
         if target == "user" and source != "user":
             self.send({"type": "inbox", "from": name})
         self.changed()
@@ -662,13 +683,14 @@ class Studio(Preferences, Workflow, Canvas):
         text = clean(e.get("text"), 16000)
         if kind == "usage":
             b = self.member(ident)
+            updated = False
             if temporary:
-                merge({"usage":b.setdefault("shortUsage", {})}, e | {"scope":"turn"}, info["turn"])
+                updated = merge(b, e, info["turn"], temporary=True)
             elif type(e.get("sampleAt")) is int:
                 if 0 < e["sampleAt"] <= stamp()+5000 and e["sampleAt"] >= b.get("usage", {}).get("at", 0):
-                    merge(b, e, info.get("turn", "passive"), sampled=e["sampleAt"])
+                    updated = merge(b, e, info.get("turn", "passive"), sampled=e["sampleAt"])
             else:
-                merge(b, e, info.get("turn", "passive"))
+                updated = merge(b, e, info.get("turn", "passive"))
             rows = limits(e.get("limits"))
             current = self.providers.get(b["provider"], {})
             if rows and not (b["provider"] == "gravity" and current.get("quotaAt")
@@ -679,7 +701,9 @@ class Studio(Preferences, Workflow, Canvas):
                 for key in ("quotaAt", "quotaSource", "quotaDetail"):
                     current.pop(key, None)
                 self.providers.setdefault(b["provider"], {}).update(report)
-            self.changed()
+                updated = True
+            if updated:
+                self.changed()
         elif kind == "remote" and (info.get("observing") or info.get("tracking")):
             status = e.get("status")
             if status in ("running", "idle", "waiting", "error", "unknown") and status!=info.get("remoteStatus"):
@@ -691,7 +715,7 @@ class Studio(Preferences, Workflow, Canvas):
                     self.refresh_status(self.member(ident)["provider"], completed=True)
                 self.changed(False)
         elif kind == "delta":
-            if info.get("phase") == "plan":
+            if not text or info.get("phase") == "plan":
                 return
             # Full answers arrive separately. Transport only the visible tail of a
             # live turn so typing never competes with re-sending project history.
@@ -731,7 +755,9 @@ class Studio(Preferences, Workflow, Canvas):
                 self.record("link", "原会话在其他窗口打开，已从现有进度创建专属分支", ident,
                             "后续消息只发送到独立分支。原窗口的后续回复不会同步到分支。")
                 self.toast(member["name"] + " 已从原进度继续，原 Codex 窗口不受影响。")
-            elif not any(b["id"] != ident and b["provider"] == member["provider"] and b["session"] == s for b in self.bees):
+            elif member["session"] != s and not any(
+                    b["id"] != ident and b["provider"] == member["provider"] and b["session"] == s
+                    for b in self.bees):
                 member["session"] = s
                 self.changed()
             if member["session"] == s:
@@ -865,11 +891,12 @@ class Studio(Preferences, Workflow, Canvas):
         if not create:
             return
         def push(state):
-            if self.closed or not self.source_enabled("cage") or state not in ("awake", "asleep", "unknown"):
+            if (self.closed or state == self.desktop or not self.source_enabled("cage")
+                    or state not in ("awake", "asleep", "unknown")):
                 return
-            before, self.desktop = self.desktop, state
+            self.desktop = state
             self.changed(False)
-            if before != state and self.root and not self.switching:
+            if self.root and not self.switching:
                 self.refresh_status("cage", wake=True)
         self.desktop_watch = create(push)
 
@@ -1079,9 +1106,12 @@ class Studio(Preferences, Workflow, Canvas):
             return
         try:
             await self.module("cage").refresh(self.root)
-            self.file_alert = ""
-        except Exception as e:
-            self.file_alert = "Cage 文件缓存刷新失败，请在重新连接后核对。"
+            alert = ""
+        except Exception:
+            alert = "Cage 文件缓存刷新失败，请在重新连接后核对。"
+        if self.file_alert != alert:
+            self.file_alert = alert
+            self.changed(False)
 
     def roster_copy(self):
         # A new folder gets new identities and no existing conversation, trust,
@@ -1112,7 +1142,7 @@ class Studio(Preferences, Workflow, Canvas):
         if root == self.root:
             if not self.fs_ok:
                 self.send(dict(type="watch", path=root))
-            self.changes.on_batch([], force=True)
+            self.changes.on_batch([], force=True, announce=False)
             self.launch(self.discover())
             self.flush()
             return
@@ -1154,20 +1184,23 @@ class Studio(Preferences, Workflow, Canvas):
             self.changes.restore(self.state["runs"])
             self.send(dict(type="watch", path=root))
             self.flush()
-            self.changes.on_batch([], force=True)
+            self.changes.on_batch([], force=True, announce=False)
             self.launch(self.discover())
         finally:
             self.switching = False
 
     async def close(self):
         self.closed = True
+        if self.snapshot_handle:
+            self.snapshot_handle.cancel()
+            self.snapshot_handle = None
+        self._reset_streams()
         await self.updates.close()
         await self.balance.close()
         if self.desktop_watch:
             await self.desktop_watch.aclose()
             self.desktop_watch = None
         self._stop_gravity_watch()
-        self._reset_streams()
         self.generation += 1
         self.deny_all()
         await self.stop()
@@ -1179,15 +1212,19 @@ class Studio(Preferences, Workflow, Canvas):
             t.cancel()
         await asyncio.gather(*self.background, return_exceptions=True)
         self.save()
-        if self.snapshot_handle:
-            self.snapshot_handle.cancel()
 
     async def command(self, action, params):
+        if action == "updateForeground":
+            self._update_foreground(params.get("active"))
+            return
+        if action == "supervisorSkill":
+            self.send(dict(type="supervisorSkill", body=BRIEFING))
+            return
         if action == "setSources":
             initial = self.needs_setup
             await self.set_sources(params.get("sources"))
             if initial and not self.needs_setup:
-                self.updates.request()
+                self.updates.set_foreground(self._update_active)
             return
         if action == "checkUpdate":
             self.updates.request(manual=True)
@@ -1214,8 +1251,8 @@ class Studio(Preferences, Workflow, Canvas):
             if self.preference_error:
                 self.toast(self.preference_error, True)
             self.flush()
-            if first and not self.needs_setup:
-                self.updates.request()
+            if first or "updateForeground" in params:
+                self._update_foreground(params.get("updateForeground", True))
             return
         if action == "open":
             await self.open(params["path"],params.get("copyFrom"))
@@ -1246,14 +1283,15 @@ class Studio(Preferences, Workflow, Canvas):
         elif action == "watching":
             self.fs_ok = bool(params.get("ok"))
             if self.fs_ok:
-                self.changes.on_batch([], force=True)
+                self.changes.on_batch([], force=True, announce=False)
             self.changed(False)
         elif action == "activated":
+            # Each check publishes its own changes. A throttled foreground
+            # event must not resend the transcript or interrupt a live delta.
             self.updates.request()
             if params.get("wake"):
-                self.changes.on_batch([], force=True)
+                self.changes.on_batch([], force=True, announce=False)
             self.refresh_status(wake=bool(params.get("wake")))
-            self.changed(False)
         elif action == "discover":
             self.launch(self.discover(params.get("provider")))
         elif action == "configure":
@@ -1266,6 +1304,8 @@ class Studio(Preferences, Workflow, Canvas):
             result = await asyncio.to_thread(preview, root, path)
             if root == self.root:
                 self.send(dict(type="preview", path=path, historical=bool(previous.get("historical")), **result))
+        elif action in ("historyPreview", "trimHistory"):
+            trim_history(self, params, action == "trimHistory")
         elif action == "layout":
             self.layout(params)
         elif action in ("handbook","saveBook","revealBook"):

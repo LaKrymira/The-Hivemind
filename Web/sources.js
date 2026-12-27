@@ -5,30 +5,30 @@
    id: 'codex',
    name: 'Codex',
    sub: '',
-   scope: '项目工具',
+   scope: '文件工具',
    icon: 'terminal',
-   desc: '使用 Codex 读写项目、运行命令，也可加入已有会话。'
+   desc: '可读取项目、运行命令。接入已有会话时沿用原客户端权限。'
   },
   {
    id: 'gravity',
    name: 'Antigravity',
-   sub: '',
-   scope: '保留会话',
+   sub: '沿用客户端权限',
+   scope: '文件工具',
    icon: 'layers',
    desc: '使用已绑定的本机客户端协作。临时协作时自动跳过。'
   },
   {
    id: 'cage',
-   name: 'Claude Code',
-   sub: 'Claude Cage',
-   scope: '仅 Debian',
+   name: 'Claude Cage',
+   sub: 'Claude Code · 仅 Debian',
+   scope: '文件工具',
    icon: 'hex',
    desc: '只连接 Cage 里的 Claude Code，不接入本机 Claude。'
   },
   {
    id: 'dsh',
    name: 'DeepSeek Harness',
-   sub: '官方 dsh',
+   sub: '官方 dsh · 发往 DeepSeek',
    scope: '文字推理',
    icon: 'bolt',
    desc: '通过官方 dsh 向 DeepSeek 发送任务文字，保存后可设置密钥。'
@@ -44,10 +44,11 @@
  ];
 
  const WINDOWS_COPY = {
-  codex: {desc: '使用工作台专属会话或临时执行。不会接管 Codex 桌面对话。'},
-  gravity: {sub: '官方 agy.exe', scope: '独立 CLI', desc: '每次独立执行，不绑定桌面会话。临时协作时自动跳过。'},
+  codex: {sub:'专属或临时会话', desc: '使用工作台专属会话或临时执行。不会接管 Codex 桌面对话。'},
+  gravity: {sub: '独立 CLI · agy.exe', desc: '每次独立执行，不绑定桌面会话。临时协作时自动跳过。'},
   cage: {name: 'Claude Cage', sub: '', scope: '仅限 macOS', desc: 'Windows 不支持 Claude Cage，也不会接入本机 Claude。'}
  };
+ const hintLabels = {detected:'已发现命令', missing:'未发现命令', setup:'需配置', unknown:'待验证'};
  const validIds = new Set(SOURCE_ITEMS.map(item => item.id));
  const available = id => supportedSource(id) && validIds.has(id);
 
@@ -92,30 +93,77 @@
   </select></label>`;
  }
 
- function renderRow(source) {
+ // A local executable is not proof of a working session. Prefer the active
+ // workspace's connection state and never probe a provider from this dialog.
+ function sourceInfo(source) {
   const item = onWindows() ? { ...source, ...WINDOWS_COPY[source.id] } : source;
+  const {id} = item;
+  const live = S.providers?.[id];
+  const hint = S.sourceHints?.[id];
+  let label = '', detail = item.desc, status = '';
+  if (available(id)) {
+   if (live?.loading || typeof live?.available === 'boolean') {
+    label = connectionLabel(live);
+    status = live.loading ? 'unknown' : connectionReady(live) ? 'ready' : 'setup';
+    if (live.probe?.status==='failed') {
+     detail='检查本地服务地址和端口，在个性化设置中点击「测试连接」。';
+    } else if (!live.loading && !live.available) {
+     detail = id === 'local' ? '在个性化设置中核对本机服务地址和模型 ID，再测试连接。'
+      : id === 'dsh' ? '在个性化设置中核对官方 dsh、Node.js 和密钥。'
+      : '打开「连接 Agent」查看原因，修复后点「重新检查」。';
+    }
+   } else if (typeof hint?.status === 'string' && Object.hasOwn(hintLabels, hint.status)) {
+    status = hint.status;
+    label = hintLabels[status];
+    if (typeof hint.detail === 'string' && hint.detail.trim()) detail = hint.detail;
+   }
+  }
+  const sub = [item.sub, label && item.scope].filter(Boolean).join(' · ');
+  return `<span class="srcTitleRow">
+   <span class="srcName">${escHtml(item.name)}</span>
+   ${sub ? `<span class="srcSub">${escHtml(sub)}</span>` : ''}
+   <span class="srcScopeTag" data-status="${status}">${escHtml(label || item.scope)}</span>
+  </span>
+  <span class="srcDesc">${escHtml(detail)}</span>`;
+ }
+
+ function renderRow(item) {
   const disabled = !available(item.id);
   const checked = state.selected.has(item.id);
   return `<label class="srcRow ${checked ? 'isSelected' : ''}" data-src-row="${item.id}" ${disabled ? 'aria-disabled="true"' : ''}>
-   <input class="srcCheckInput" type="checkbox" data-source="${item.id}" ${disabled ? 'disabled' : ''} ${checked ? 'checked' : ''} aria-label="${escHtml(item.name)}" aria-describedby="source-desc-${item.id}">
+   <input class="srcCheckInput" type="checkbox" data-source="${item.id}" ${disabled ? 'disabled' : ''} ${checked ? 'checked' : ''} aria-labelledby="source-desc-${item.id}">
    <span class="srcCheckVisual" aria-hidden="true">${iconMarkup('check', 12)}</span>
    <span class="srcBadge ${item.id}" aria-hidden="true">${iconMarkup(item.icon, 16)}</span>
-   <span class="srcInfo">
-    <span class="srcTitleRow">
-     <span class="srcName">${escHtml(item.name)}</span>
-     ${item.sub ? `<span class="srcSub">${escHtml(item.sub)}</span>` : ''}
-     <span class="srcScopeTag">${escHtml(item.scope)}</span>
-    </span>
-    <span class="srcDesc" id="source-desc-${item.id}">${escHtml(item.desc)}</span>
-   </span>
+   <span class="srcInfo" id="source-desc-${item.id}">${sourceInfo(item)}</span>
   </label>`;
+ }
+
+ // Only summarize the fixed starter roles. Engine/roster.py assigns sources
+ // to individual workers, and existing workspaces retain their own roster.
+ function teamSummary() {
+  const options = candidates();
+  if (!options.length && state.selected.size) {
+   return `<div class="srcFootWarn">Antigravity 不参与临时协作。请加选其他来源，或保存后在个性化设置中关闭「临时协作」。</div>`;
+  }
+  const leader = options.length ? aliases[orderedSelected()[0]] : '';
+  const tools = options.filter(item => !textSource(item.id)).map(item => aliases[item.id]);
+  const workers = options.length === 5 ? 'Bee1、Bee2' : 'Bee1';
+  const access = tools.length ? tools.join('、') + ' 连接后可读取项目文件。' :
+   leader ? '当前团队只能处理文字。要操作文件，请加选带文件工具的来源。' :
+   '选择带文件工具的来源，成员连接后才能读取项目。';
+  return `<dl class="srcTeam">
+   <dt>主管</dt><dd>${leader ? `<strong>${escHtml(leader)}</strong>（Supervisor1）分工、验收并答复。` : '勾选来源后可选主控。'}派工时自动加载主控技能。</dd>
+   <dt>组员</dt><dd>${workers}（Worker）执行 · Reviewer1 复核 · Liaison1 起草</dd>
+   <dt>文件工具</dt><dd>${escHtml(access)}</dd>
+   <dt>写入许可</dt><dd>修改文件前，在「成员设置」中为有工具的 Worker 勾选「允许修改项目文件」。</dd>
+  </dl>`;
  }
 
  function renderFeedback() {
   if (!state.error) return '';
-  return `<div class="srcFeedback" role="alert" aria-live="assertive">
+  return `<div class="srcFeedback">
    ${iconMarkup('failed', 14)}
-   <span>${escHtml(state.error)}</span>
+   <span><strong>未能保存，已保留本次选择。</strong> ${escHtml(state.error)}</span>
   </div>`;
  }
 
@@ -123,27 +171,32 @@
   return `<div id="srcRoot">
    <div class="srcLead">
     ${iconMarkup('info', 14)}
-    <span>只连接你选中的 Agent。取消勾选会保留成员和历史，之后可在设置里重新接入。</span>
+    <span>${state.required ? '勾选来源并选择主控。保存后新建工作间，或打开已有文件夹。' : '取消接入仍会保留成员和历史。已有工作间不会重新组队。'}${privateRoom() ? '临时协作会跳过 Antigravity。' : ''}</span>
    </div>
    <div id="srcList" class="srcList" role="group" aria-label="可接入的 Agent 来源">
     ${SOURCE_ITEMS.map(renderRow).join('')}
    </div>
-   <div id="srcFeedbackBox">${renderFeedback()}</div>
   </div>`;
  }
 
  function renderFooter() {
+  return `<div id="srcPreview" aria-live="polite" aria-atomic="true">${teamSummary()}</div>
+  <div id="srcFeedbackBox" role="alert"></div>
+  <div id="srcActions">${renderActions()}</div>`;
+ }
+
+ function renderActions() {
   const count = state.selected.size;
   const cancelMarkup = state.required
    ? ''
    : (typeof cancelBtn === 'function' ? cancelBtn() : '<button type="button" class="soft" data-act="dismiss">取消</button>');
-  const saveText = state.saving ? '正在保存…' : (state.required ? '保存并继续' : '保存');
-  return `<div class="srcFootStatus" aria-live="polite">
+  const saveText = state.saving ? '正在保存…' : state.error ? '重试保存' : (state.required ? '保存并继续' : '保存');
+  return `<div class="srcFootStatus">
    <span>已选 <b id="srcCount">${count}</b> / ${SOURCE_ITEMS.filter(item=>supportedSource(item.id)).length}</span>
    ${count === 0 ? '<span class="srcFootWarn">请至少勾选 1 项</span>' : defaultLeader()}
   </div>
   ${cancelMarkup}
-  <button type="button" id="sourceSave" class="primary" data-src-act="save" ${count === 0 || state.saving ? 'disabled' : ''}>${saveText}</button>`;
+  <button type="button" id="sourceSave" class="primary" data-src-act="save" ${state.error?'aria-describedby="srcFeedbackBox"':''} ${count === 0 || state.saving ? 'disabled' : ''}>${saveText}</button>`;
  }
 
  function syncSelectionUI() {
@@ -155,11 +208,12 @@
    const checked = state.selected.has(item.id);
    row.classList.toggle('isSelected', checked);
    row.querySelector('input').disabled=state.saving||!available(item.id);
+   dom('source-desc-'+item.id, sourceInfo(item));
   }
-  const foot = document.querySelector('#overlay .modal.srcModal .modalFoot');
-  if (foot) foot.innerHTML = renderFooter();
-  const feedback = $('srcFeedbackBox');
-  if (feedback) feedback.innerHTML = renderFeedback();
+  $('srcPreview').hidden=!!state.error;
+  dom('srcPreview', teamSummary());
+  dom('srcFeedbackBox', renderFeedback());
+  dom('srcActions', renderActions());
  }
 
  function snapshotPreferences(prefs) {
@@ -177,13 +231,22 @@
   state.error = '';
   state.prevBeforeSave = snapshotPreferences(typeof S === 'object' ? S?.preferences : null);
   syncSelectionUI();
-  post('setSources', { sources: orderedSelected() });
+  try {
+   post('setSources', { sources: orderedSelected() });
+  } catch {
+   sourcesResult({ok:false,detail:'暂时无法向工作台提交设置，请重试。'});
+  }
  }
 
  function onModalChange(e) {
   const input = e.target;
-  if(input?.id==='srcLeader'&&state.selected.has(input.value)){
+  if(input?.id==='srcLeader'&&!state.saving&&state.selected.has(input.value)){
    state.lead=input.value;
+   if (state.error) {
+    state.error = '';
+    syncSelectionUI();
+    $('srcLeader')?.focus({preventScroll:true});
+   } else dom('srcPreview', teamSummary());
    return;
   }
   if (!input || input.tagName !== 'INPUT' || !input.dataset.source) return;
@@ -191,7 +254,7 @@
   if (state.saving || !available(id)) { input.checked = state.selected.has(id); return; }
   if (input.checked) state.selected.add(id);
   else state.selected.delete(id);
-  if (state.selected.size > 0 && state.error) state.error = '';
+  state.error = '';
   syncSelectionUI();
  }
 
@@ -221,7 +284,7 @@
    if (isRequired && !state.required) {
     state.required = true;
     syncSelectionUI();
-   }
+   } else for (const item of SOURCE_ITEMS) dom('source-desc-'+item.id, sourceInfo(item));
    return;
   }
 
@@ -243,14 +306,15 @@
  }
 
  function sourcesResult(packet) {
-  if (!packet || typeof packet !== 'object') return;
+  if (!state.saving || !packet || typeof packet !== 'object') return;
   state.saving = false;
 
   if (!packet.ok) {
    state.prevBeforeSave = null;
-   state.error = String(packet.detail || '保存接入来源失败，请重试。');
+   state.error = String(packet.detail || '请检查本机数据目录权限后重试。');
    syncSelectionUI();
-   if (typeof toast === 'function') toast(state.error, true);
+   if ($('sourceSave')) $('sourceSave').focus({preventScroll:true});
+   else if (typeof toast === 'function') toast(state.error, true);
    return;
   }
 

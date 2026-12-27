@@ -1,7 +1,59 @@
 'use strict';
+// As with dom(), compare the actual markup. Only keep it on the visible
+// rows, never a second copy of the whole conversation or a cache by ID.
+function patchChat(id,rows){
+ const host=$(id);
+ if(host._room!==S.root){host.replaceChildren();host._room=S.root}
+ const focus=host.contains(document.activeElement)?document.activeElement:null;
+ let next=host.firstElementChild,keep;
+ for(const html of rows){
+  if(next&&next._markup!==html){
+   // History can drop the oldest messages while a new one is appended.
+   keep??=new Set(rows);
+   while(next&&!keep.has(next._markup)){
+    const old=next;next=old.nextElementSibling;old.remove();
+   }
+  }
+  if(next?._markup===html){next=next.nextElementSibling;continue}
+  if(next)next.insertAdjacentHTML('beforebegin',html);
+  else host.insertAdjacentHTML('beforeend',html);
+  (next?next.previousElementSibling:host.lastElementChild)._markup=html;
+ }
+ while(next){const old=next;next=old.nextElementSibling;old.remove()}
+ if(focus&&!focus.isConnected&&focus.dataset.act){
+  for(const el of host.querySelectorAll('[data-act]')){
+   if(el.dataset.act===focus.dataset.act&&el.dataset.id===focus.dataset.id){
+    el.focus({preventScroll:true});break;
+   }
+  }
+ }
+}
+// Keep the same line in view when earlier messages age out or change height.
+// Rows are ordered vertically. Read only log(n) bounds and only while reading.
+function readingAnchor(box){
+ const rows=$('chatHistory').children,y=box.getBoundingClientRect().top;
+ let start=0,end=rows.length;
+ while(start<end){
+  const mid=(start+end)>>1;
+  if(rows[mid].getBoundingClientRect().bottom<=y)start=mid+1;
+  else end=mid;
+ }
+ return rows[start];
+}
 function rightPanel(){
  const sel=find(ui.selected), chat=ui.right==='chat';
- const detail=supervised()?null:sel;
+ const detail=supervised()?null:sel,box=$('inbox');
+ // The hidden pane won't receive state patches. Drop expanded handoffs and
+ // live tails up front so they don't outlive the engine's retained messages.
+ if(!chat&&!box.hidden){
+  const expanded=$('chatHistory').querySelectorAll(':scope>.sideChat.isOpen,:scope>.topic:has(.runFold.isOpen)');
+  const streams=$('chatStreams');
+  if(expanded.length||streams.firstElementChild){
+   box._reading={top:box.scrollTop,bottom:box.scrollHeight-box.scrollTop-box.clientHeight<60};
+   for(const row of expanded)row.remove();
+   streams.replaceChildren();
+  }
+ }
  taskContext(chat,detail);
  let un=S.approvals.length;
  const u=totals();
@@ -29,38 +81,41 @@ function rightPanel(){
  const locks=held.map(b=>`<div class="codexBranch">
   <div>${ico('branch',15)}<b class="clip">${h(b.name)}</b><span>已在 Codex 中打开</span>
   ${btn('bindCodex','接入原会话',b.id,'mini','在成员设置中确认使用原窗口的消息队列',S.busy||S.configuring)}</div>
-  <p>${ui.target==='flow'?'本轮临时执行，保留原窗口和绑定。':'仍被占用时，单独发送将从现有进度分支。'}</p></div>`).join('');
+  <p>${ui.target==='flow'||supervised()?'本轮临时执行，保留原窗口和绑定。':'仍被占用时，单独发送将从现有进度分支。'}</p></div>`).join('');
  dom('approvals',locks+S.approvals.map(a=>`<div class="approve"><div><b>${h(a.name)}</b>
  ${a.type==='join'? '申请加入 · '+h(aliases[a.client]||'外部客户端') : '希望转发到 '+h(a.to)}</div>
  <p>${a.type==='join'?'只允许组内收发。触发模型调用需单独确认。':h(a.text)}</p>
  <div class="line">${btn('deny','拒绝',a.id,'soft')+btn('allow',a.type==='join'?'允许加入':'确认转发',a.id,'primary')}</div></div>`).join(''));
  if(!chat){if(ui.right==='quota')quotaPanel();else usagePanel();return}
 
- let body=roomHistory(detail);
+ const body=roomHistory(detail);
  const active=S.bees.filter(b=>(!detail||b.id===detail.id)&&b.status==='running'&&
    (!supervised()||b.role==='king'&&(!b.flowId||b.phase==='wrap'))&&
    (detail||!b.flowId||b.phase!=='work'||!S.runs.some(r=>r.id===b.flowId)))
-    .map(b=>streamItem(b)).join('');
- if(!body&&!active){
-  const sel=detail;
-  body=`<div class="welcome">
-    <div class="combArt">${sel?art(sel):art(S.bees.find(b=>b.role==='king')||{role:'king'},false)}</div>
-    <h3>${sel?'与'+h(sel.name)+'单独沟通':'蜂群主对话'}</h3>
-    <p>${sel?'下方消息只交给这位成员。组内转发会保留来源。':!S.root?'先选择一个项目文件夹，所有成员都将使用它。':supervised()?'把目标交给主管。组员负责实施和审查，主管向你汇报结果。':'工作间已打开，尚未发起任务。请在下方输入目标，负责人会按需分工。'}</p>
-    <div class="starters">${S.root?btn('draft',ico('file',15)+'梳理项目结构','请只读梳理当前项目的结构、主要入口和运行方式，标明需要核实的部分。','starter')+
-       btn('draft',ico('checkfile',15)+'审查本次变更','请审查当前工作区的变更，列出影响、风险和验证建议。不要改动文件。','starter'):btn('choose',ico('folder')+'选择文件夹','','primary')}</div>
-   </div>`;
- }
- const box=$('inbox'), bottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
- const last=S.runs[0],newDelivery=!detail&&last?.status==='done'&&S.messages.at(-1)?.run===last.id&&
+    .map(b=>streamItem(b));
+ if(!body.length&&!active.length)body.push(workspaceWelcome(detail));
+ const saved=box._reading;
+ if(saved)delete box._reading;
+ const bottom=saved?.bottom??(box.scrollHeight-box.scrollTop-box.clientHeight<60);
+ const last=S.runs[0],latest=!detail&&last?.status==='done'&&S.messages.findLast(m=>
+   m.pending||m.delivery==='等待确认'||m.from==='user'||m.to==='user'&&!m.internal&&m.stage!=='work');
+ const newDelivery=latest?.to==='user'&&latest.run===last.id&&
     ![...box.querySelectorAll('.exchange[data-finished]')].some(el=>el.dataset.run===last.id);
- const prev=box.scrollTop;
- dom('chatHistory',body);
- dom('chatStreams',active);
- if(bottom||ui.autoChat){
+ const prev=saved?.top??box.scrollTop,follow=bottom||ui.autoChat;
+ const anchor=!saved&&!follow&&prev?readingAnchor(box):null,top=anchor?.getBoundingClientRect().top;
+ patchChat('chatHistory',body);
+ patchChat('chatStreams',active);
+ // A snapshot is authoritative even when the prior stream ended with a
+ // different value. Keep live text out of the surrounding row's markup.
+ for(const b of S.bees)if(b.status==='running'){
+  const span=$('stream-'+b.id),text=b.stream||b.summary||'等待回复…';
+  if(span&&span.textContent!==text)span.textContent=text;
+ }
+ if(follow){
   box.scrollTop=box.scrollHeight;
   if(newDelivery)locateExchange(last.id,true);
- }else box.scrollTop=prev;
+ }else if(anchor?.isConnected)box.scrollTop+=anchor.getBoundingClientRect().top-top;
+ else box.scrollTop=prev;
  ui.autoChat=false;
  const dest=find(ui.target);
  composeRecipient(dest);
@@ -72,13 +127,15 @@ function rightPanel(){
 function updateStream(packet){
  if(S.root!==packet.root)return;
  const box=$('inbox');
- const scroll=ui.right==='chat'&&box.scrollHeight-box.scrollTop-box.clientHeight<60;
+ let scroll;
  for(const piece of packet.pieces){
    const b=find(piece.id);
    if(!b||b.status!=='running'||b.turn!==piece.turn)continue;
    b.stream=piece.text;
    const span=$('stream-'+b.id);
-   if(span&&ui.right==='chat')span.textContent=b.stream;
+   if(!span||ui.right!=='chat'||span.textContent===b.stream)continue;
+   scroll??=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+   span.textContent=b.stream;
  }
  if(scroll)box.scrollTop=box.scrollHeight;
 }

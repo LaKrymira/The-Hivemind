@@ -59,13 +59,72 @@ function pathName(s){
 }
 const dot=(s='')=>`<i class="dot ${s}"></i>`;
 const chip=(text,cls='')=>`<span class="chip ${cls}">${h(text)}</span>`;
-const connectionLabel=info=>info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
+const connectionReady=info=>!!info?.available&&!info.loading&&(!info.configured||['responded','answered'].includes(info.probe?.status));
+const connectionLabel=info=>info?.probe?.status==='failed'?'上次检查失败':
+ info?.probe?.status==='answered'&&info.available?'上次调用成功':
+ info?.probe?.status==='responded'&&info.available?'服务已响应':info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
  info?.bound||info?.monitorBound?'等待启动':'待连接';
 const btn=(action,body,id='',css='',hint='',disabled=false)=>`<button data-act="${action}" data-id="${h(id)}" class="${css}"${hint?' title="'+h(hint)+'" aria-label="'+h(hint)+'"':''}${disabled?' disabled':''}>${body}</button>`;
 const ib=(a,icon,label,id='',extra='',size=16)=>btn(a,ico(icon,size),id,'icon '+extra,label);
 const badge=(b,size=15)=>`<span class="brandGlyph ${h(b.provider)}" style="--g:${size}px" title="${h(provider(b))}">${({codex:ico("terminal",size-1),cage:ico("hex",size-1),gravity:ico("layers",size-1),local:ico("terminal",size-1),dsh:ico("layers",size-1),peer:ico("connect",size-1)})[b.provider]}</span>`;
 const art=(b,motion=true)=>bee(b.role==='king'?-1:b.style, motion?activityOf(b).kind:'');
 const empty=(icon,txt,desc='')=>`<div class="empty">${ico(icon,22)}<strong>${h(txt)}</strong>${desc?'<span>'+h(desc)+'</span>':''}</div>`;
+const workspaceLocked=()=>!!(S.busy||S.configuring||S.preferences?.needsSetup);
+function workspaceOptions(){
+ const option=(action,icon,label,detail)=>btn(action,ico(icon,18)+
+   `<span>${label}…<small>${detail}</small></span>`,'','workspaceOption','',workspaceLocked());
+ return option('newWorkspace','folderadd','新建工作间','新建空文件夹，使用新团队')+
+   (S.root?option('reuse','branch','沿用当前蜂群','保留角色和模型，从只读新会话开始'):'')+
+   option('choose','folder','打开已有文件夹','已有工作间会保留原配置和对话');
+}
+function firstTaskSetup(lead){
+ const recover=(heading,reason,action,label,id='')=>`<div class="welcome onboardingHelp">
+   <div class="combArt">${art(lead||{role:'king'},false)}</div>
+   <h3>${h(heading)}</h3><p title="${h(reason)}">${h(reason)}</p>
+   <div class="starters">${btn(action,ico('sliders',15)+label,id,'soft','',workspaceLocked())}</div></div>`;
+ if(!lead||!lead.enabled)return recover('先启用一位主管','在蜂群设置中选择或添加 Supervisor。','team','蜂群设置');
+ const p=lead.provider,data=S.providers[p];
+ if(data?.loading)return recover('正在检查 '+provider(lead),'可以先填写任务目标。连接状态会自动更新。','links','查看连接');
+ if(lead.sourceDisabled)return recover('主管来源尚未接入','选择所需来源，也可以使用输入框上方的皇冠更换主管。','sources','选择接入的 Agent');
+ if(textSource(p)&&(!data?.available||lead.autoIssue||data?.probe?.status==='failed')){
+   const reason=data?.probe?.status==='failed'?'上次检索模型列表失败。检查本地服务和地址后重试，也可手动填写模型 ID。':
+     lead.autoIssue||data?.detail||'设置模型后即可派工。';
+   return recover('检查'+provider(lead),reason,'preferences','打开模型设置',p);
+ }
+ if(controlIssue(lead))return recover('连接主管 · '+provider(lead),lead.autoIssue||data?.detail||'选择来源，完成登录或绑定。','links','查看连接');
+ const crew=S.bees.filter(b=>['worker','review'].includes(b.role)&&b.enabled&&!b.sourceDisabled);
+ if(!crew.length)return recover('添加执行者或审查员','主管会拆分目标、核对成果并答复。至少需要一位 Worker 或 Reviewer 接手。','team','蜂群设置');
+ if(!crew.some(b=>!b.autoIssue&&(b.provider==='peer'?b.listening:S.providers[b.provider]?.available)))
+   return recover('组员尚未就绪','请先接通一位 Worker 或 Reviewer。简单问题也可以切到主管问答。','links','检查组员连接');
+ return '';
+}
+function workspaceWelcome(member){
+ const sel=S.root&&member;
+ if(S.root&&!sel&&supervised()&&isAuto()){
+   const setup=firstTaskSetup(currentLead());
+   if(setup)return setup;
+ }
+ const textOnly=S.root&&(sel?textSource(sel.provider):S.bees.filter(b=>b.enabled&&!b.sourceDisabled).every(b=>textSource(b.provider)));
+ const avatar=sel?art(sel):art(supervisor()||{role:'king'},false);
+ const title=!S.root?'从一个文件夹开始':sel?'与'+h(sel.name)+'单独沟通':'蜂群主对话';
+ const hint=!S.root?'在系统窗口中点“新建文件夹”，命名后选中它。也可以打开已有项目。':
+   textOnly?'当前成员只处理文字。请粘贴材料或描述目标，无法直接读取项目文件。':
+   sel?'下方消息只交给这位成员。组内转发会保留来源。':
+   supervised()?'在下方写出想做的项目和交付物，主管会分工并向你汇报。':
+   '工作间已打开，尚未发起任务。输入目标，或选择下方草稿开始。';
+ const actions=!S.root?
+   btn('newWorkspace',ico('folderadd')+'新建工作间','','primary','',workspaceLocked())+
+   btn('choose',ico('folder')+'打开已有文件夹','','soft','',workspaceLocked()):
+   (sel?'':btn('draft',ico('list',15)+'规划新项目','我想做一个新项目。请先帮我明确目标、交付物和验收标准，再列出第一版的实施步骤。暂不修改文件。','starter'))+
+   (textOnly?btn('draft',ico('file',15)+'分析材料','请阅读下方材料，提炼关键结论、证据和需要复核的部分。\n\n','starter'):
+   btn('draft',ico('file',15)+'梳理项目结构','请只读梳理当前项目的结构、主要入口和运行方式，标明需要核实的部分。','starter')+
+   btn('draft',ico('checkfile',15)+'审查本次变更','请审查当前工作区的变更，列出影响、风险和验证建议。不要改动文件。','starter'));
+ return `<div class="welcome">
+   <div class="combArt">${avatar}</div>
+   <h3>${title}</h3><p>${hint}</p>
+   <div class="starters${S.root?'':' workspaceStart'}">${actions}</div>
+ </div>`;
+}
 // A job's outcome and a member's current activity are different. Every live
 // surface, including the small portraits, uses the same snapshot projection.
 function activityOf(b){
@@ -88,7 +147,7 @@ function activityOf(b){
  if(b.provider==='peer')return {kind:'off',text:b.listening?'接收中':'已配对'};
  if(b.enabled===false)return {kind:'off',text:'未参与'};
  const engine=S.providers[b.provider];
- if(S.root&&engine?.available===false)return {kind:'waiting',text:connectionLabel(engine)};
+ if(S.root&&(engine?.available===false||engine?.probe?.status==='failed'))return {kind:'waiting',text:connectionLabel(engine)};
  if(!b.owner&&S.root&&b.session&&!remote&&(!engine||engine.loading&&!engine.available))
    return {kind:'unknown',text:'确认中'};
  // A closed status stream explicitly reports unknown after tracking is off.
@@ -177,11 +236,12 @@ const roleTag=b=>`<span class="role ${b.role}">${h(roles[b.role])}</span>`;
 function header(){
  platformLabels();
  const ps=onWindows()?providerKeys().map(p=>S.providers[p]).filter(Boolean):Object.values(S.providers);
- const ready=ps.filter(p=>p.available).length;
+ const ready=ps.filter(connectionReady).length;
+ const staged=ps.filter(p=>p.available&&p.configured&&!p.probe).length;
  const checking=ps.some(p=>p.loading);
  dom('folder',ico('folder',18)+`<span class="clip">${h(S.root?pathName(S.root):'选择工作间')}</span>`+ico('chevron',14));
  $('folder').title=onWindows()?(S.root||'打开文件夹')+' · Ctrl+O':S.root||'打开文件夹 · ⌘O';
- dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?ready+' / '+providerKeys().length+' 已就绪':'选择 Agent')}</span>${ico('sliders',16)}`);
+ dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?(staged?ready+' 就绪 · '+staged+' 已配置':ready+' / '+providerKeys().length+' 已就绪'):'选择 Agent')}</span>${ico('sliders',16)}`);
  $('links').title=onWindows()?'连接 Agent · 选择来源并检查运行状态':'派工通道 · '+desktopState().hint;
  dom('pin',ico('pin',17));
  $('pin').classList.toggle('on',!!S.pinned);
@@ -280,7 +340,7 @@ function headerFeed(){
     const info=S.providers[p]||{},wait=info.loading;
     return btn('links',`<span class="activityOwner">${badge({provider:p},17)}${name}</span>
       <span class="activityText clip">${h(wait?'正在检查连接…':info.detail||'等待检查')}</span>
-      <small>${dot(wait?'running':info.available?'done':'waiting')}${info.available&&!wait?'可派工':connectionLabel(info)}</small>`,'','entry providerEntry');
+      <small>${dot(wait?'running':connectionReady(info)?'done':'waiting')}${connectionReady(info)&&!wait&&!info.configured?'可派工':connectionLabel(info)}</small>`,'','entry providerEntry');
    }).join('');
   }
   if(!rows)rows=empty('pulse','尚无活动','打开工作间后会自动检查可用的 Agent。');
