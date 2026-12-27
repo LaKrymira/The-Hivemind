@@ -67,7 +67,7 @@ check(ui.dialog==='links','cannot inspect connection');
 s.providers.gravity.available=true;window.receive(structuredClone(s));
 check($('links').textContent.includes('3 / 3')&&!q('.quotaOffline')&&!q('.linkRow .waiting'),'stale connection');
 click('#overlay [data-act="dismiss"]');click('[data-act="right"][data-id="chat"]');
-check(step(k,w)&&step(k,r)&&!step(w,r),'must show reports, not a chain');
+check(step(w,k)&&step(r,k)&&!step(w,r),'reports must submit upward');
 const checkGeometry=()=>{
  for(const el of all('#cast .identity b,#cast .hubName,#cast .job,.taskEntry,#taskContext,#inbox,#recipient,.quotaInstrument')){
   check(el.scrollWidth<=el.clientWidth+2,'width overflow '+el.className+' '+el.scrollWidth+' / '+el.clientWidth);
@@ -129,9 +129,9 @@ const auto=structuredClone(s);
 auto.swarming=true;auto.busy=true;auto.runs=[{...run,mode:'auto',leader:k.id,status:'running',stage:'work',
  steps:[{id:'a',member:w.id,after:[],task:'核对输入',status:'done'},{id:'b',member:r.id,after:['a'],task:'验收',status:'running'}]}];
 window.receive(auto);
-check(step(k,w)&&!step(k,r)&&step(w,r),'execution dependency missing');
+check(step(w,k)&&step(r,k)&&!step(w,r),'an execution dependency changed the approval hierarchy');
 window.receive(structuredClone(s));
-check(step(k,r)&&!step(w,r),'stale execution arrows');
+check(step(r,k)&&!step(w,r),'stale execution arrows');
 click('#taskContext [data-act="jumpResult"]');
 checkGeometry();
 await new Promise(r=>setTimeout(r,225));

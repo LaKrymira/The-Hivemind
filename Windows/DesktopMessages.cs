@@ -42,6 +42,16 @@ internal sealed partial class MainWindow
                     StartWatch();
                     return;
                 case "fatal": Fail(Str(packet, "text")); return;
+                case "showDownload":
+                    var package = Str(packet, "name");
+                    if (System.Text.RegularExpressions.Regex.IsMatch(package,
+                        @"\AThe-Hivemind-[0-9]+\.[0-9]+\.[0-9]+-win-x64(?:-framework-dependent)?\.zip\z"))
+                    {
+                        var folder = Path.Combine(dataDir, "downloads");
+                        if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                            RevealUnder(folder, Path.Combine(folder, package));
+                    }
+                    return;
                 case "showBook":
                     if (Str(packet, "root") == root)
                     {
@@ -138,9 +148,13 @@ internal sealed partial class MainWindow
                     if (ContainsFocus && Str(p, "root") == root) ActivateEngine(false);
                     break;
                 case "checkUpdate":
+                case "downloadUpdate":
+                case "cancelDownload":
+                case "revealDownload":
                     engine.Send(new { action });
                     break;
                 case "setAutoUpdate":
+                case "setAutoDownload":
                     if (p["enabled"] is JsonValue value && value.TryGetValue<bool>(out var enabled))
                         engine.Send(new { action, enabled });
                     break;

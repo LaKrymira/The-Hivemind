@@ -10,6 +10,9 @@ BRIEFING = f"## 分工\n\n{_PLAN}\n\n## 验收\n\n{_REVIEW}"
 
 def instruction(member, phase, direct):
     """Send only the current stage, never the outer desktop-controller instructions."""
+    if member["role"] == "router" and phase == "plan" and not direct:
+        return (f"Skill: {SKILL_NAME}\n你是 Router，专职分配人力。主管负责终审和用户交付。\n"
+                + _PLAN + "\n")
     if member["role"] != "king" or phase == "work":
         return ""
     if direct:

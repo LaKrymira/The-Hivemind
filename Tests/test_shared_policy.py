@@ -42,7 +42,7 @@ class SharedPolicy(unittest.TestCase):
         self.assertTrue(prompt.startswith(planning_rules(**opts)))
         for text in ("多人协作", "2 位不同", "独立验收", "最多 16 步", "用户已选择 deliver"):
             self.assertIn(text, prompt)
-        self.assertNotIn("项目内可写", prompt.split("本轮可选成员：")[1])
+        self.assertNotIn("可提交文件提案", prompt.split("本轮可选成员：")[1])
         example, _ = json.JSONDecoder().raw_decode(prompt.split("示例格式 ")[1])
         for step, member in zip(example["tasks"], (self.worker, self.reviewer)):
             step["member"] = member["id"]

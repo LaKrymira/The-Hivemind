@@ -18,6 +18,18 @@ from common import Store
 from studio import Studio
 
 
+def offer(path, after, *, before=None, summary="按范围生成文本并自检"):
+    return json.dumps(dict(summary=summary, changes=[dict(path=path, before=before, after=after)]),
+                      ensure_ascii=False)
+
+
+def vote(run, *, reason="已逐项核对路径与文本", answer=None, decision="approve"):
+    result = dict(revision=run["approval"]["revision"], decision=decision, reason=reason)
+    if answer is not None:
+        result["answer"] = answer
+    return json.dumps(result, ensure_ascii=False)
+
+
 class Turn:
     """Tests drive individual provider completions. Returning a receipt never finishes a turn."""
 
@@ -361,34 +373,39 @@ class TestWorkflow(unittest.IsolatedAsyncioTestCase):
         work = await self.turn(self.worker)
         self.assertIn("对比数据B", work.prompt)
         self.assertIn("只改输入框", work.prompt)
-        self.assertTrue(work.bee["write"])
-        for node, parent in (("sub", ""), ("leaf", "sub")):
-            work.event("child", id=node, parent=parent, status="running", name=node, text="检查中")
-            work.event("child", id=node, parent=parent, status="done", name=node, text="检查通过")
+        self.assertFalse(work.bee["write"])
+        self.assertIn("只读", work.prompt)
+        # Native delegation is tested separately as a hard failure in isolated runs.
         work.event("activity", text="构建中")
         work.event("delta", text="当前进度")
-        self.assertEqual(self.app.live(self.worker)["stream"], "当前进度")
-        work.finish("产物C")
+        # The proposal channel never leaks draft bytes into UI or native child records.
+        self.assertEqual(self.app.live(self.worker)["stream"], "")
+        run = self.app.pipeline
+        work.finish(offer("entry.txt", "产物C"))
         review = await self.turn(self.review)
         self.assertEqual(review.bee["provider"], "cage")
         self.assertIn("产物C", review.prompt)
-        review.finish("通过，证据D")
+        review.finish(vote(run, reason="通过，证据D"))
         liaison = await self.turn(self.liaison)
         self.assertEqual(liaison.bee["provider"], "gravity")
         self.assertIn("通过，证据D", liaison.prompt)
-        self.assertIn("产物C", liaison.prompt)
-        liaison.finish("最终回复E")
+        self.assertNotIn("产物C", liaison.prompt)
+        liaison.finish("交付草稿")
+        final = await self.turn(self.king)
+        self.assertIn("产物C", final.prompt)
+        self.assertFalse((self.root / "entry.txt").exists())
+        final.finish(vote(run, answer="最终回复E"))
         await self.drain()
         snap = self.app.snapshot()
         run = snap["runs"][0]
-        self.assertEqual((run["status"], run["done"], run["total"]), ("done", 6, 6))
+        self.assertEqual((run["status"], run["done"], run["total"]), ("done", 7, 7))
         self.assertIn("只改输入框", run["tasks"][self.worker])
         self.assertIn("测试超长字符", run["tasks"][leaf])
-        self.assertEqual(run["summary"], "最终回复E")
-        self.assertEqual([(x["id"], x["parent"], x["status"]) for x in snap["children"]],
-                         [("sub", "", "done"), ("leaf", "sub", "done")])
+        self.assertTrue(run["summary"].startswith("最终回复E"))
+        self.assertEqual((self.root / "entry.txt").read_text(), "产物C")
+        self.assertEqual(snap["children"], [])
         replies = [m for m in snap["messages"] if m["to"] == "user"]
-        self.assertEqual([(m["from"], m["text"]) for m in replies], [(self.liaison, "最终回复E")])
+        self.assertEqual([(m["from"], m["text"]) for m in replies], [(self.king, run["summary"])])
         self.assertTrue(any(x["type"] == "inbox" for x in self.sent))
         self.assertFalse(snap["swarming"])
 
@@ -567,25 +584,30 @@ class TestWorkflow(unittest.IsolatedAsyncioTestCase):
         writer2 = await self.edit(name="执行 2", role="worker", provider="gravity", write=True)
         reader = await self.edit(name="并行读", role="worker", provider="cage", write=False)
         await self.command("send", target="flow", text="并发验证")
-        (await self.turn(self.king)).finish("对照范围")
+        (await self.turn(self.king)).finish(f"[[assign:{self.worker}]] 文件 A\n[[assign:{writer2}]] 文件 B")
+        run = self.app.pipeline
         turns = [await self.turn(), await self.turn()]
-        self.assertEqual({t.bee["write"] for t in turns}, {False, True})
+        self.assertFalse(any(t.bee["write"] for t in turns))
         self.assertTrue(self.turns.empty())
-        readonly = next(t for t in turns if not t.bee["write"])
-        self.assertEqual(readonly.bee["id"], reader)
-        first = next(t for t in turns if t.bee["write"])
-        first.finish("完成文件 A")
+        readonly = next(t for t in turns if t.bee["id"] == reader)
+        first = next(t for t in turns if t is not readonly)
+        first.finish(offer("a.txt", "完成文件 A"))
         second = await self.turn()
         self.assertEqual({first.bee["id"], second.bee["id"]}, {self.worker, writer2})
-        self.assertTrue(second.bee["write"])
-        second.finish("完成文件 B")
+        self.assertFalse(second.bee["write"])
+        second.finish(offer("b.txt", "完成文件 B"))
         readonly.finish("只读验证 C")
         check = await self.turn(self.review)
-        for outcome in ("完成文件 A", "完成文件 B", "只读验证 C"):
+        for outcome in ("完成文件 A", "完成文件 B"):
             self.assertIn(outcome, check.prompt)
-        check.finish("通过")
-        (await self.turn(self.liaison)).finish("并行验证完成")
+        self.assertNotIn("只读验证 C", check.prompt)
+        check.finish(vote(run))
+        (await self.turn(self.liaison)).finish("交付草稿")
+        final = await self.turn(self.king)
+        self.assertEqual(list(self.root.iterdir()), [])
+        final.finish(vote(run, answer="并行验证完成"))
         await self.drain()
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"a.txt", "b.txt"})
 
     async def test_usage_change_to_total_only_invalidates_old_context(self):
         await self.command("send", target=self.liaison, text="用量")

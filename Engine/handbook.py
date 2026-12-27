@@ -19,10 +19,20 @@ PREVIOUS_DEFAULTS = {
 }
 
 
+# Preserve edited Markdown and recognize earlier stock openings at prompt time only.
+PRE_TREE = {
+    "king": (510, "3b981e5ac1488f947c0ba75d5d28a26c8a17207eb195a82db5cffd95ff0907ac"),
+    "worker": (428, "6d36bfaab02d950fa10dadc3223de10fc762d22ff61608544c0283928da1b677"),
+    "review": (412, "6c054189f9e79373c2c39b080e8e497c285aadf642e835e3179f70c44096ad18"),
+    "Models": (2798, "9d518b2fe299a63541584b2259f0a7777a4ad26d869a7c762f9301fdf2a449f9"),
+}
+
+
 def current_text(body, name, defaults):
-    length, expected = PREVIOUS_DEFAULTS.get(name, (0,""))
-    if length and digest(body[:length]) == expected:
-        return defaults[name] + body[length:]
+    for edition in (PRE_TREE, PREVIOUS_DEFAULTS):
+        length, expected = edition.get(name, (0, ""))
+        if length and digest(body[:length]) == expected:
+            return defaults[name] + body[length:]
     return body
 
 
@@ -58,7 +68,7 @@ def profile_header(b, bees):
         reporting = f"上级 {boss}"
     else:
         reporting = "向本次任务负责人汇报"
-    scope = ("只有明确派给我的执行步骤才能在项目内修改文件" if b["role"] == "worker" and b["write"]
+    scope = ("按分工提交修改文件的提案，须逐级审批，主管终审后由工作台写入" if b["role"] == "worker" and b["write"]
              else "只读，不修改项目文件")
     setting = "账号默认"
     if b["provider"] in ("local", "dsh"):
@@ -163,7 +173,11 @@ class Books:
         body = _body(body, limit)
         prefix = header + "\n" + BOUNDARY + "\n" if b else ""
         raw = prefix + body + "\n"
-        if original is None or (sync and b and BOUNDARY in original and original != raw):
+        # Opening an existing project must not rewrite old headers solely to
+        # change the wording of the write grant. Show the current rules in memory.
+        legacy = raw.replace("按分工提交修改文件的提案，须逐级审批，主管终审后由工作台写入",
+                             "只有明确派给我的执行步骤才能在项目内修改文件", 1)
+        if original is None or (sync and b and BOUNDARY in original and original not in (raw, legacy)):
             _replace(path, raw, original)
             original = raw
         return dict(header=header, body=body, filename=path.name, revision=digest(original),

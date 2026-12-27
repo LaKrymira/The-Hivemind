@@ -8,6 +8,7 @@
  const TABS = [
   ['general', '协作与外观'],
   ['local', '本地模型'],
+  ['rates', 'Token 单价'],
   ['dsh', 'DeepSeek Harness'],
   ['updates', '软件更新']
  ];
@@ -18,6 +19,16 @@
   { id: 'custom', label: '自定义', url: '' }
  ];
  const DEFAULT_LOCAL_URL = LOCAL_PRESETS[0].url;
+ const RATE_PROVIDERS = ['codex', 'gravity', 'cage', 'dsh', 'local'];
+ const RATE_CURRENCIES = ['USD', 'CNY', 'EUR'];
+ const MAX_RATES = 24;
+ const RATE_SECRET = /(?:^|[^a-z0-9])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|hf_|AIza[\w-]{20}|A[KS]IA[a-z0-9]{16}|(?:api[-_]?key|access[-_]?token|password|secret|bearer)[:_\s-])/i;
+ const REJECTED_RATE = '疑似密钥，已清除。请重新填写或移除此条单价。';
+
+ function copyRates(rates) {
+  return Array.isArray(rates) ? rates.map(({provider, model, currency, input, cached, output}) =>
+   ({provider, model, currency, input, cached, output})) : [];
+ }
 
  function defaultPreferences() {
   return {
@@ -26,6 +37,7 @@
    privateMode: false,
    accent: 'honey',
    compact: false,
+   rates: [],
    local: {
     enabled: false,
     baseURL: DEFAULT_LOCAL_URL,
@@ -58,6 +70,7 @@
    privateMode: !!src.privateMode,
    accent,
    compact: !!src.compact,
+   rates: Array.isArray(src.rates) ? src.rates : base.rates,
    local: {
     enabled: !!local.enabled,
     baseURL: baseURL || base.local.baseURL,
@@ -120,6 +133,7 @@
    privateMode: norm.privateMode,
    accent: norm.accent,
    compact: norm.compact,
+   rates: copyRates(norm.rates),
    local: { ...norm.local },
    dsh: { ...norm.dsh }
   };
@@ -225,6 +239,114 @@
     </div>
    </div>
   </div>`;
+ }
+
+ function renderRate(row, index) {
+  const prefix = 'prefRate' + index + '-';
+  const field = (key, label, placeholder, options) => {
+   const attrs = `id="${prefix}${key}" aria-describedby="${prefix}msg" data-rate="${index}" data-rate-field="${key}"`;
+   const control = options
+    ? `<select ${attrs}>${options.map(v =>
+      `<option value="${v}" ${v === row[key] ? 'selected' : ''}>${escapeHtml(aliases[v] || v)}</option>`).join('')}</select>`
+    : `<input ${attrs} type="text" value="${escapeAttr(row[key] ?? '')}" placeholder="${placeholder}"
+       autocomplete="off" autocapitalize="off" spellcheck="false" ${key === 'model' ? '' : 'inputmode="decimal"'}>`;
+   return `<label class="prefField prefRate-${key}"><span class="prefFieldLabel">${label}</span>${control}</label>`;
+  };
+  return `<fieldset class="prefCard prefRate" aria-label="第 ${index+1} 条单价">
+   <div class="prefRateFields">
+    ${field('provider', '来源', '', RATE_PROVIDERS.filter(p => supportedSource(p) || p === row.provider))}
+    ${field('model', '模型 ID', '留空设为来源默认')}
+    ${field('currency', '币种', '', RATE_CURRENCIES)}
+    <button type="button" class="soft" data-pref-act="remove-rate" data-pref-val="${index}" aria-label="移除第 ${index+1} 条单价">移除</button>
+   </div>
+   <div class="prefRateAmounts">
+    ${field('input', '输入', '必填')}
+    ${field('cached', '缓存输入', '同输入价')}
+    ${field('output', '输出', '必填')}
+   </div>
+   <div class="prefInlineError" role="alert" id="${prefix}msg"></div>
+  </fieldset>`;
+ }
+
+ function renderRatesTab() {
+  const rows = state.draft.rates;
+  return `<div class="prefStack" role="tabpanel" id="prefPanel-rates" aria-labelledby="prefTab-rates">
+   <div class="prefRowText">
+    <div class="prefRowTitle">每百万 Token 的单价</div>
+    <div class="prefRowDesc">优先显示服务报告的费用。缺少报告时，依次按精确模型 ID、来源默认单价、内置参考价估算。实际费用以账单为准。</div>
+   </div>
+   ${rows.map(renderRate).join('')}
+   <div class="prefRow prefRateAdd">
+    <button type="button" class="soft" data-pref-act="add-rate" ${rows.length >= MAX_RATES ? 'disabled' : ''}>＋ 添加单价</button>
+    <span class="prefRowDesc">仅保存在本机 · ${rows.length} / ${MAX_RATES}</span>
+   </div>
+  </div>`;
+ }
+
+ function rateError(index, key, message, focus = false) {
+  const prefix = 'prefRate' + index + '-';
+  const input = $(prefix + key);
+  input.closest('.prefRate').querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
+  $(prefix + 'msg').textContent = message;
+  if (message) input.setAttribute('aria-invalid', 'true');
+  if (focus) {
+   input.focus({preventScroll:true});
+   input.closest('.prefRate').scrollIntoView({block:'nearest'});
+  }
+ }
+
+ function editRate(input) {
+  const {rate:index, rateField:key} = input.dataset;
+  const row = state.draft.rates[index];
+  // Clear accidental key pastes immediately. Null keeps a rejected paste
+  // distinct from an intentional blank model (provider-wide pricing).
+  const rejected = RATE_SECRET.test(input.value);
+  row[key] = rejected ? null : input.value;
+  if (rejected) input.value = '';
+  rateError(index, key, rejected ? REJECTED_RATE : '');
+ }
+
+ function validateRates() {
+  const seen = new Set();
+  for (const [index, row] of state.draft.rates.entries()) {
+   const fail = (key, message) => {
+    switchTab('rates');
+    rateError(index, key, message, true);
+    return false;
+   };
+   const rejected = Object.keys(row).find(key => row[key] === null);
+   if (rejected) return fail(rejected, REJECTED_RATE);
+   if (row.model && !/^[A-Za-z0-9_][A-Za-z0-9._:/@+-]{0,199}$/.test(row.model))
+    return fail('model', '请填写精确的模型 ID，不能含空格或通配符。留空设为来源默认。');
+   const id = row.provider + '/' + row.model;
+   if (seen.has(id)) return fail('model', '同一来源和模型只能设置一条单价。请修改或移除重复项。');
+   seen.add(id);
+   for (const key of ['input', 'cached', 'output']) {
+    const value = row[key];
+    if (key === 'cached' && value === '') continue;
+    if (!/^[0-9]{1,7}(?:\.[0-9]{1,6})?$/.test(value) || Number(value) > 1000000)
+     return fail(key, '请输入 0 到 100 万之间的单价，最多保留 6 位小数。');
+   }
+  }
+  return true;
+ }
+
+ function changeRateList(removeIndex) {
+  const rows = state.draft.rates;
+  if (state.saving) return;
+  if (removeIndex === undefined) {
+   if (rows.length >= MAX_RATES) return;
+   const sources = (S.preferences.sources || []).filter(p => RATE_PROVIDERS.includes(p) && supportedSource(p));
+   const provider = sources.find(p => !rows.some(r => r.provider === p && r.model === '')) || sources[0] || 'codex';
+   rows.push({provider, model:'', currency:'USD', input:'', cached:'', output:''});
+  } else {
+   rows.splice(removeIndex, 1);
+  }
+  $('prefBody').innerHTML = renderRatesTab();
+  const i = Math.min(removeIndex ?? rows.length - 1, rows.length - 1);
+  const target = $('prefRate' + i + '-provider') || document.querySelector('[data-pref-act="add-rate"]');
+  target.focus({preventScroll:true});
+  (target.closest('.prefRate') || target).scrollIntoView({block:'nearest'});
  }
 
  function renderModelSelector(provider, currentModel, selectId) {
@@ -379,6 +501,79 @@
   </div>`;
  }
 
+ const PACKAGE_LABELS = {
+  'macos-arm64':'macOS · Apple 芯片',
+  'win-x64':'Windows x64 · 自带 .NET',
+  'win-x64-framework-dependent':'Windows x64 轻量版 · 需系统 .NET'
+ };
+
+ function downloadAction(u) {
+  const d = u?.download;
+  if (!d) return '';
+  if (d.status === 'downloading') return 'cancelDownload';
+  if (u.available !== true) return '';
+  if (d.status === 'verified') return 'revealDownload';
+  return d.name && ['ready','error','cancelled'].includes(d.status) ? 'downloadUpdate' : '';
+ }
+
+ function packageSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  const unit = bytes >= 1048576 ? 1048576 : 1024;
+  return Number((bytes / unit).toFixed(1)) + (unit === 1024 ? ' KB' : ' MB');
+ }
+
+ function refreshDownloadProgress(d) {
+  const downloading = d?.status === 'downloading';
+  const size = Number.isSafeInteger(d?.size) && d.size > 0 ? d.size : 0;
+  const received = Number.isSafeInteger(d?.received) ? Math.max(0,d.received) : 0;
+  const percent = size ? Math.min(100, Math.floor(100 * received / size)) : 0;
+  const progress = $('prefDownloadProgress');
+  progress.hidden = !downloading || !size;
+  progress.value = percent;
+  $('prefDownloadBytes').textContent = downloading
+   ? packageSize(received) + (size ? ' / ' + packageSize(size) + ' · ' + percent + '%' : ' 已下载')
+   : size ? packageSize(size) : '';
+ }
+
+ function refreshDownload(u) {
+  const d = u?.download;
+  const section = $('prefDownload'), toggle = $('prefAutoDownload');
+  $('prefAutoDownloadRow').hidden = !d;
+  const help = d ? '首次接入后，每隔 24 小时在前台查询 GitHub。开关自动保存。' :
+   '首次接入后，应用在前台时向 GitHub 查询新版本。检查成功满 24 小时后，在前台自动复查。开关自动保存。发现新版时只提醒，不会自动下载或安装。';
+  if ($('prefUpdateHelp').textContent !== help) $('prefUpdateHelp').textContent = help;
+  toggle.checked = d?.automatic === true;
+  // A previously enabled option can always be revoked, even if checks are paused.
+  toggle.disabled = !d || (!u.automatic && !toggle.checked);
+  toggle.setAttribute('aria-describedby','prefAutoDownloadHelp prefDownloadScope');
+  $('prefAutoDownloadHelp').textContent = u?.automatic ? '发现适用的新版本后自动下载。' :
+   toggle.checked ? '自动检查已关闭，自动下载暂停。' : '请先开启自动检查更新。';
+  const status = d?.status, downloading = status === 'downloading', checking = status === 'checking';
+  section.hidden = !d || !(downloading || checking || (u.available && status !== 'idle'));
+  const action = downloadAction(u), button = $('prefDownloadAction');
+  button.hidden = !action && !checking;
+  button.setAttribute('aria-disabled', String(!action || (u?.status === 'checking' && !downloading)));
+  button.classList.toggle('primary', action === 'downloadUpdate');
+  button.classList.toggle('soft', action !== 'downloadUpdate');
+  const label = checking ? '校验中…' : downloading ? '取消下载' : status === 'verified' ? '显示文件' :
+   status === 'ready' ? '下载更新' : '重新下载';
+  if (button.textContent !== label) button.textContent = label;
+  const messages = {checking:'正在校验 SHA-256…', verified:'已通过 SHA-256 校验。', cancelled:'下载已取消。',
+   unavailable:'没有可校验的对应更新包，请查看发布页。', error:'下载失败，请重试或查看发布页。'};
+  const detail = d?.detail || messages[status] || '';
+  const notice = $('prefDownloadStatus');
+  notice.dataset.status = status || 'idle';
+  if (notice.textContent !== detail) notice.textContent = detail;
+  $('prefDownloadEdition').textContent = PACKAGE_LABELS[d?.edition] || '更新包';
+  refreshDownloadProgress(d);
+  // Only present a file name and a public digest. The native host owns the path.
+  const name = typeof d?.name === 'string' && !/[\\/:?#\x00-\x1f]/.test(d.name) ? d.name : '';
+  const hash = /^[a-f0-9]{64}$/i.test(d?.sha256) ? d.sha256 : '';
+  $('prefPackageInfo').hidden = !name && !hash;
+  if ($('prefDownloadName').textContent !== name) $('prefDownloadName').textContent = name;
+  if ($('prefDownloadHash').textContent !== hash) $('prefDownloadHash').textContent = hash;
+ }
+
  function renderUpdatesTab() {
   return `<div class="prefStack" role="tabpanel" id="prefPanel-updates" aria-labelledby="prefTab-updates">
    <div class="prefCard">
@@ -395,14 +590,36 @@
      <div id="prefUpdateStatus" role="status" aria-live="polite" aria-atomic="true"></div>
      <button type="button" class="soft" id="prefOpenRelease" data-pref-act="open-release" title="在浏览器中打开 GitHub 发布页" hidden>${iconSvg('web',14)}查看发布页</button>
     </div>
+    <section id="prefDownload" aria-label="更新包" hidden>
+     <div class="prefRow">
+      <div class="prefRowText">
+       <b id="prefDownloadEdition" class="prefRowTitle"></b>
+       <span id="prefDownloadBytes" class="prefRowDesc"></span>
+      </div>
+      <button type="button" id="prefDownloadAction" data-pref-act="download-action" aria-describedby="prefDownloadScope" hidden></button>
+     </div>
+     <progress id="prefDownloadProgress" aria-label="更新包下载进度" value="0" max="100" hidden></progress>
+     <div id="prefDownloadStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+     <details id="prefPackageInfo"><summary>更新包信息</summary>
+      <bdi id="prefDownloadName" dir="ltr"></bdi>
+      <code id="prefDownloadHash" aria-label="SHA-256"></code>
+     </details>
+    </section>
    </div>
    <div class="prefCard">
     <div class="prefRow">
      <div class="prefRowText">
       <label class="prefRowTitle" for="prefAutoUpdate">自动检查更新</label>
-      <div class="prefRowDesc" id="prefUpdateHelp">首次接入后，应用在前台时向 GitHub 查询新版本。检查成功满 24 小时后，在前台自动复查。<br>开关自动保存。发现新版时只提醒，不会自动下载或安装。</div>
+      <div class="prefRowDesc" id="prefUpdateHelp"></div>
      </div>
      ${renderSwitch('prefAutoUpdate', S.appUpdate?.automatic, '自动检查更新')}
+    </div>
+    <div class="prefRow" id="prefAutoDownloadRow" hidden>
+     <div class="prefRowText">
+      <label class="prefRowTitle" for="prefAutoDownload">自动下载更新</label>
+      <div class="prefRowDesc"><span id="prefAutoDownloadHelp"></span><span id="prefDownloadScope">更新包保存在本机独立缓存，校验 SHA-256，不会自动安装或覆盖应用。</span></div>
+     </div>
+     ${renderSwitch('prefAutoDownload', false, '自动下载更新')}
     </div>
    </div>
   </div>`;
@@ -433,15 +650,26 @@
   const result = $('prefUpdateStatus');
   result.dataset.status = u?.status || 'idle';
   if (result.textContent !== status) result.textContent = status;
+  refreshDownload(u);
  }
 
  let lastUpdate;
  function refreshAppUpdate(incremental = false) {
   const u = S.appUpdate, badge = $('updateBadge');
-  // Full workbench snapshots repeat the same values. An explicit reply must
-  // still reconcile the switch when saving a new value fails.
-  if (!incremental && (u === lastUpdate || (u && lastUpdate &&
-   ['automatic','available','current','latest','status','checkedAt','detail'].every(k => u[k] === lastUpdate[k])))) return;
+  // Progress packets must not replace selections, reset pending controls, or
+  // re-announce unchanged release details to assistive technology.
+  if (!incremental && u === lastUpdate) return;
+  if (u && lastUpdate && !!u.download === !!lastUpdate.download &&
+      ['automatic','available','current','latest','status','checkedAt','detail'].every(k => u[k] === lastUpdate[k]) &&
+      ['automatic','edition','name','size','status','detail','sha256'].every(k => u.download?.[k] === lastUpdate.download?.[k])) {
+   if (u.download?.received !== lastUpdate.download?.received) {
+    lastUpdate = u;
+    if ($('prefPanel-updates')) refreshDownloadProgress(u.download);
+    return;
+   }
+   // An identical explicit reply can still roll back a failed toggle.
+   if (!incremental) return;
+  }
   lastUpdate = u;
   badge.hidden = !u?.available;
   if (u?.available) {
@@ -475,6 +703,7 @@
 
  function renderBody() {
   const panel = state.tab === 'local' ? renderLocalTab() : state.tab === 'dsh' ? renderDshTab()
+   : state.tab === 'rates' ? renderRatesTab()
    : state.tab === 'updates' ? renderUpdatesTab() : renderGeneralTab();
   return `<div id="prefRoot" data-pref-tab="${state.tab}">
    ${renderTabs()}
@@ -568,6 +797,7 @@
    privateMode: !!d.privateMode,
    accent: Object.prototype.hasOwnProperty.call(ACCENTS, d.accent) ? d.accent : 'honey',
    compact: !!d.compact,
+   rates: copyRates(d.rates),
    local: {
     enabled: !!d.local.enabled,
     baseURL: rawBase || DEFAULT_LOCAL_URL,
@@ -698,6 +928,7 @@
  function handleSave() {
   if (state.saving) return;
   if (state.tab === 'updates' && !hasChanges()) return dismiss();
+  if (!validateRates()) return;
   const localTyped = String(state.draft.local.baseURL || '').trim();
   if (!validateLocalURL(state.draft.local.enabled || !!localTyped)) {
    state.tab = 'local';
@@ -748,6 +979,10 @@
    }else post('provideCredential',{provider:val});
   } else if (act === 'tab') {
    switchTab(val);
+  } else if (act === 'add-rate') {
+   changeRateList();
+  } else if (act === 'remove-rate') {
+   changeRateList(Number(val));
   } else if (act === 'accent') {
    if (Object.prototype.hasOwnProperty.call(ACCENTS, val)) {
     state.draft.accent = val;
@@ -783,6 +1018,11 @@
    post('checkUpdate');
   } else if (act === 'open-release') {
    if (S.appUpdate?.available) post('openRelease');
+  } else if (act === 'download-action') {
+   const action = downloadAction(S.appUpdate);
+   if (!action || btnEl.getAttribute('aria-disabled') === 'true') return;
+   btnEl.setAttribute('aria-disabled','true');
+   post(action);
   } else if (act === 'save') {
    handleSave();
   }
@@ -804,6 +1044,7 @@
 
  function onModalInput(e) {
   const t = e.target;
+  if (t.dataset.rateField && t.tagName === 'INPUT') return editRate(t);
   switch (t.id) {
    case 'prefLocalBaseURL':
     setLocalURL(t.value);
@@ -838,10 +1079,19 @@
 
  function onModalChange(e) {
   const t = e.target;
+  if (t.dataset.rateField && t.tagName === 'SELECT') return editRate(t);
   switch (t.id) {
    case 'prefAutoUpdate':
     if (S.appUpdate) post('setAutoUpdate', { enabled: t.checked });
     break;
+   case 'prefAutoDownload': {
+    const enabled = t.checked;
+    // Opt-in can immediately start a transfer. Only reflect a persisted choice.
+    t.checked = S.appUpdate?.download?.automatic === true;
+    if (S.appUpdate?.download && (!enabled || (S.appUpdate.automatic && $('prefAutoUpdate').checked)))
+     post('setAutoDownload', {enabled});
+    break;
+   }
    case 'prefCompact':
     state.draft.compact = !!t.checked;
     break;

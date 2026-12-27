@@ -40,7 +40,8 @@ class Canvas:
 
     def canvas_keys(self):
         return ({HUB} | {b["id"] for b in self.bees}
-                | {c["slot"] for c in self.state["children"] if c.get("slot")})
+                | {c["slot"] for c in self.state["children"] if c.get("slot")}
+                | {c["slot"] for c in (self.pipeline or {}).get("assistants", ())})
 
     def prune_points(self):
         valid = self.canvas_keys()
@@ -66,6 +67,7 @@ class Canvas:
         # Member names are frozen for history, even after a template replacement.
         labels = {HUB: "共享文件夹", "user": "你", "disk": "文件系统", "flow": "流水线"}
         labels.update({b["id"]: b["name"] for b in self.bees})
+        labels.update({c["slot"]: c["name"] for c in (self.pipeline or {}).get("assistants", ())})
         row = dict(id=uid(), at=stamp(), kind=kind, source=origin, target=dest,
                    sender=labels.get(origin,"已移除成员"), receiver=labels.get(dest,"已移除成员"),
                    path=path, phase=phase, run=run, **meta)

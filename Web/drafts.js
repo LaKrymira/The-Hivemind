@@ -9,7 +9,7 @@ const drafts=(()=>{
  const endpoint=b=>b?JSON.stringify([b.id,b.provider,b.client,!!b.attached,b.attached?b.session:'']):'';
  const owner=target=>target==='flow'?(conversation.mode==='auto'?currentLead():supervisor()):find(target);
  const key=(target,privacy=privateRoom())=>JSON.stringify([S.root,privacy,target,endpoint(owner(target))]);
- const permitted=(b,state=S)=>!!b&&!b.sourceDisabled&&
+ const permitted=(b,state=S)=>!!b&&b.role!=='router'&&!b.sourceDisabled&&
   (state.preferences?.supervisorOnly===false||b.role==='king')&&
   !(state.preferences?.privateMode&&(b.attached||['peer','gravity'].includes(b.provider)));
  function park(leaving=false){

@@ -80,6 +80,7 @@ class SourceSelection:
             for name in disabled:
                 self.provider_epoch[name] += 1
                 self.providers.pop(name, None)
+                self.state["reports"].pop(name, None)
                 self.checked.pop(name, None)
             if disabled or old["privateMode"] != new["privateMode"]:
                 self.deny_all()

@@ -93,6 +93,10 @@ window.nativeCheck = {
         requireThat(S.appUpdate.current === current && S.appUpdate.latest === '9.8.7', 'trusted version');
         click('#updateBadge');
         await wait(()=>$('prefPanel-updates') && !$('prefOpenRelease').hidden, 'release details');
+        requireThat(S.appUpdate.download?.status==='ready' && !$('prefAutoDownload').checked, 'unexpected first download');
+        click('#prefDownloadAction');
+        await wait(()=>S.appUpdate.download?.status==='verified' && $('prefDownloadAction').textContent.includes('显示文件'),
+                   'verified manual download on private bridge');
         click('#prefAutoUpdate');
         await wait(()=>!S.appUpdate.automatic, 'native automatic check switch');
         click('#prefCheckUpdate');
@@ -101,6 +105,12 @@ window.nativeCheck = {
         requireThat(!S.appUpdate.automatic && S.appUpdate.checkedAt>0, 'manual check changed preference');
         click('#prefAutoUpdate');
         await wait(()=>S.appUpdate.automatic, 'automatic checks restored');
+        requireThat(S.appUpdate.download.status==='ready' && !S.appUpdate.download.automatic, 'download started without opting in');
+        click('#prefAutoDownload');
+        await wait(()=>S.appUpdate.download?.automatic && S.appUpdate.download.status==='verified',
+                   'automatic download after opt-in');
+        click('#prefAutoDownload');
+        await wait(()=>!S.appUpdate.download.automatic, 'automatic download disabled');
         dismiss();
     },
     async instruments() {
@@ -129,9 +139,14 @@ window.nativeCheck = {
         const face=query('[data-node="'+fresh+'"] .face');
         const press=(node,type,x,y)=>node.dispatchEvent(new PointerEvent(type,{pointerId:8,pointerType:'mouse',
              button:0,buttons:type==='pointerup'?0:1,clientX:x,clientY:y,bubbles:true,cancelable:true}));
-        const scale=ui.factor;
-        press(face,'pointerdown',200,200);press(document,'pointermove',258,231);press(document,'pointerup',258,231);
-        await wait(()=>Math.abs((S.positions[fresh]?.[0]-coords[0])*scale-58)<.1,'drag committed via Swift');
+        const node=board.nodes.get(fresh),parent=node.parent,level=node.y;
+        const peers=board.nodes.get(parent).children.filter(n=>n.y===level);
+        const target=peers.at(-1)===node?peers[0]:peers.at(-1);
+        requireThat(target&&target!==node,'missing peer at same level');
+        const nextX=200+(target.x-node.x)*ui.factor,slot=target.x;
+        press(face,'pointerdown',200,200);press(document,'pointermove',nextX,231);press(document,'pointerup',nextX,231);
+        await wait(()=>S.positions[target.key] && board.nodes.get(fresh).x===slot,'sibling order committed via Swift');
+        requireThat(board.nodes.get(fresh).parent===parent&&board.nodes.get(fresh).y===level,'drag changed approval chain');
         click('#arrange [data-act="undo"]');
         await wait(()=>S.positions[fresh][0]===coords[0],'drag reverted via Swift');
         const old = S.bees[0].id;
@@ -196,7 +211,9 @@ window.nativeCheck = {
         click('#rows [data-act="transfer"][data-id="'+written[0].id+'"]');
         requireThat($('modalContent').textContent.includes('交付结果.md'),'inspect flight');
         click('#overlay [data-act="replay"]');
-        requireThat($('traffic').textContent.includes('回放')&&$('traffic').textContent.includes('交付结果.md')&&!S.busy,'replay');
+        const replay=flights.active.get(written[0].id);
+        requireThat(replay?.replay&&replay.event.path==='交付结果.md'&&!$('traffic').textContent.trim()&&
+                    !$('wires').textContent.trim()&&!S.busy,'icon-only replay');
         click('[data-act="right"][data-id="usage"]');
         const usage = $('meters').textContent;
         requireThat(usage.includes('1,160') && usage.includes('20%'), 'token or context missing');
@@ -310,11 +327,13 @@ window.nativeCheck = {
                        !find(b).contextLive&&tile().includes('休眠')&&tile().includes('上次'),'completed worker context');
         const run=S.runs[0];
         requireThat(run.intent==='edit'&&run.steps[0].write&&run.steps[0].member===b&&
-                    run.summary==='已核对 Bee1 的文件回执'&&oldSession===member('Supervisor1').session&&
+                    run.approval?.status==='published'&&run.approval.checks===2&&run.budget.used===4&&
+                    run.summary.startsWith('已核对 Bee1 的文件提案')&&oldSession===member('Supervisor1').session&&
                     !find(b).session,'edit roles, summary and session');
         requireThat(recordedEdits(run,b,'write1').join(',')==='worker-proof.txt'&&
                     !recordedEdits(run,run.leader).length&&
-                    $('inbox').textContent.includes('工具报告改动 1 个文件'),'confirmed write attribution');
+                    S.projectProgress.files===1&&S.projectProgress.approved===2&&
+                    $('inbox').textContent.includes('已应用到项目'),'confirmed write attribution');
     },
     async binding() {
         const supervisor = S.bees.find(b=>b.role==='king');

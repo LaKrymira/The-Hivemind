@@ -1,12 +1,13 @@
 """Machine preferences. Model credentials never enter the project or WebKit state."""
 import asyncio
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
 
 from adapters import local, dsh, wincli
-from common import PROVIDER, check, clean, stamp
+from common import safe_model_id, PROVIDER, check, clean, stamp
 from roster import normalize_sources, SOURCES
 from sources import SourceSelection
 
@@ -14,6 +15,33 @@ EXTRA = ("local", "dsh")
 RUNTIME = "dsh-0.3.0-rc.4"
 DEFAULT_BASE = local.DEFAULT_BASE
 DEFAULT_DSH = dsh.DEFAULT_MODEL
+
+_RATE_FIELDS = frozenset(("provider", "model", "currency", "input", "cached", "output"))
+_RATE_AMOUNT = re.compile(r"[0-9]{1,7}(?:\.[0-9]{1,6})?")
+
+
+def validated_rates(rows):
+    """Keep decimal strings lossless and allow only local price metadata."""
+    check(type(rows) is list and len(rows) <= 24, "最多可设置 24 条 Token 单价。")
+    seen, result = set(), []
+    for row in rows:
+        check(type(row) is dict and row.keys() == _RATE_FIELDS
+              and all(type(value) is str for value in row.values()), "请检查 Token 单价格式。")
+        provider, model = row["provider"], row["model"]
+        check(provider in SOURCES and row["currency"] in ("USD", "CNY", "EUR"),
+              "请选择有效的来源和币种。")
+        check(not model or safe_model_id(model),
+              "请填写精确的模型 ID 或留空，不能包含密钥。")
+        check((provider, model) not in seen, "同一来源和模型只能设置一条单价。")
+        seen.add((provider, model))
+        for field in ("input", "cached", "output"):
+            amount = row[field]
+            if field == "cached" and not amount:
+                continue
+            check(_RATE_AMOUNT.fullmatch(amount) and Decimal(amount) <= 1_000_000,
+                  "单价须在 0 到 100 万之间，最多保留 6 位小数。")
+        result.append(row.copy())
+    return result
 
 
 def settings_for(name, raw, *, require_model=False):
@@ -57,6 +85,7 @@ def validated(raw, *, saving=False):
     sources = normalize_sources(raw["sources"]) if "sources" in raw else None
     return dict(sources=sources, supervisorOnly=raw.get("supervisorOnly", True),
                 trimInternal=raw.get("trimInternal", True),
+                rates=validated_rates(raw.get("rates", [])),
                 privateMode=raw.get("privateMode", False), compact=raw.get("compact", False), accent=color,
                 **{k:settings_for(k, raw.get(k, {}), require_model=saving) for k in EXTRA})
 
@@ -291,6 +320,9 @@ class Preferences(SourceSelection):
                 check(not self.switching, "请等待工作间切换完成。")
                 if op == "save":
                     new = validated(params.get("preferences"))
+                    # Older clients omit rates. Only an explicit [] should clear them.
+                    if "rates" not in params["preferences"]:
+                        new["rates"] = self.preferences["rates"]
                     selected = [n for n in self.selected_sources if n not in EXTRA or new[n]["enabled"]]
                     selected.extend(n for n in EXTRA if new[n]["enabled"] and n not in selected)
                     new["sources"] = normalize_sources(selected)

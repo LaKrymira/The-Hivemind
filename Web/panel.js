@@ -90,6 +90,7 @@ function rightPanel(){
 
  const body=roomHistory(detail);
  const active=S.bees.filter(b=>(!detail||b.id===detail.id)&&b.status==='running'&&
+   (!b.flowId||!S.runs.some(r=>r.id===b.flowId&&r.approval))&&
    (!supervised()||b.role==='king'&&(!b.flowId||b.phase==='wrap'))&&
    (detail||!b.flowId||b.phase!=='work'||!S.runs.some(r=>r.id===b.flowId)))
     .map(b=>streamItem(b));
@@ -212,7 +213,7 @@ function validLimits(info){
  return (info.limits||[]).filter(l=>Number.isFinite(l.percent)&&l.percent>=0&&l.percent<=100&&(!l.reset||l.reset*1000>Date.now())&&(!info.limitUntil||info.limitUntil>Date.now()));
 }
 function quotaPanel(){
- dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立额度悬浮窗 · '+quotaShortcut())+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
+ dom('meters',`<div class="line meterHeader"><h3>剩余额度</h3><div class="miniActions">${btn('toggleQuota',ico('float',14)+(S.quotaVisible?'隐藏浮窗':'悬浮窗'),'','mini','切换独立进度与额度悬浮窗 · '+quotaShortcut())+btn('discover',ico('retry',13)+'刷新','','mini')}</div></div>
  ${providerKeys().map(quota).join('')}
  <p class="fine">${providerKeys().includes('dsh')?'订阅额度过期后隐藏。dsh 过期金额标为上次余额。':'仅显示来源实际提供的额度，15 分钟后隐藏旧数据。'}</p>`);
 }

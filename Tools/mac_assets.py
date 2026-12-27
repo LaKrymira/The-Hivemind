@@ -69,7 +69,8 @@ def build_assets(target):
              engine / "Handbook/hivemind-supervisor/SKILL.md",
              *engine.glob("*.py"), *engine.glob("Handbook/*.md")]
     # wincli and winjob are shared by the macOS Codex and DSH adapters.
-    paths.extend(p for p in engine.glob("adapters/*.py") if p.name != "gravity_windows.py")
+    # The Mac read-only CLI shares the verified wire format with Windows.
+    paths.extend(engine.glob("adapters/*.py"))
     for source in paths:
         dest = target / source.relative_to(ROOT)
         dest.parent.mkdir(exist_ok=True, parents=True)

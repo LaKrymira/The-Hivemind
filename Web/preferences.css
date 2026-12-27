@@ -195,8 +195,11 @@
 #updateBadge:active,#prefPanel-updates button:active:not([aria-disabled="true"]){
  background:color-mix(in srgb,var(--gold) 24%,var(--bg));
 }
-#prefRoot>[role="tablist"]:has(#prefTab-updates:not([hidden])){
- grid-template-columns:1fr 1fr max-content 1fr;
+@media(min-width:561px){
+ #prefRoot>[role="tablist"]{grid-template-columns:1fr 1fr 1fr max-content}
+ #prefRoot>[role="tablist"]:has(#prefTab-updates:not([hidden])){
+  grid-template-columns:1fr 1fr 1fr max-content 1fr;
+ }
 }
 .prefUpdateHead,.prefUpdateResult{align-items:center}
 .prefUpdateHead strong{
@@ -226,6 +229,53 @@
 }
 #prefPanel-updates .prefSwitch:active .prefSwitchTrack{
  border-color:var(--tone);box-shadow:0 0 0 3px var(--wash);
+}
+#prefRoot[data-pref-tab="updates"] #prefSaveFeedback:empty,
+#prefPanel-updates :is(#prefDownloadStatus,#prefDownloadBytes,#prefDownloadHash,#prefDownloadName):empty{display:none}
+#prefDownload{
+ display:grid;min-width:0;gap:6px;overflow-wrap:anywhere;
+ border-top:1px solid var(--line);padding-top:10px;
+}
+#prefDownload .prefRow{align-items:center}
+#prefDownloadBytes{font-variant-numeric:tabular-nums}
+#prefDownloadAction{min-height:32px;min-width:94px;padding-block:6px}
+#prefDownloadAction[aria-disabled="true"]{opacity:.7;cursor:default;transform:none}
+#prefDownloadProgress{
+ appearance:none;width:100%;height:6px;border:none;border-radius:5px;overflow:hidden;
+ color:var(--gold);accent-color:var(--gold);background:var(--line);
+}
+#prefDownloadProgress::-webkit-progress-bar{background:var(--line)}
+#prefDownloadProgress::-webkit-progress-value{background:var(--gold);border-radius:5px}
+#prefDownloadStatus{font-size:12px;color:var(--muted)}
+#prefDownloadStatus[data-status="verified"]{color:var(--link)}
+#prefDownloadStatus[data-status="error"]{color:var(--red)}
+#prefPackageInfo{min-width:0;padding:0;font-size:12px}
+#prefPackageInfo summary{font-size:12px}
+#prefPackageInfo :is(bdi,code){display:block;margin-top:5px;user-select:text;-webkit-user-select:text}
+#prefDownloadHash::before{content:"SHA-256 ";font-weight:600}
+#prefPanel-updates .prefSwitch:has(:disabled){opacity:.55;cursor:default}
+#prefPanel-updates .prefSwitchInput:disabled{cursor:default}
+@media(max-height:650px){
+ .modal.prefModal:has(#prefPanel-updates) #modalContent{padding-block:7px}
+ #prefRoot[data-pref-tab="updates"],#prefPanel-updates{gap:7px}
+ #prefPanel-updates .prefCard{gap:6px;padding:8px 12px}
+ #prefPanel-updates .prefVersions{padding-block:5px}
+ #prefPanel-updates .prefVersions dd{margin-top:1px}
+ #prefPanel-updates .prefRowText{gap:2px}
+ #prefPanel-updates .prefRow+.prefRow{padding-top:6px}
+ #prefPanel-updates .prefRowDesc{line-height:1.45}
+ #prefDownload{gap:4px;padding-top:6px}
+}
+@media(max-width:460px){
+ #prefPanel-updates .prefRow{gap:8px;flex-wrap:wrap}
+ #prefPanel-updates .prefVersions{grid-template-columns:minmax(0,1fr);gap:4px}
+ #prefPanel-updates .prefVersions>div{display:flex;gap:6px;align-items:center;justify-content:space-between}
+ #prefPanel-updates .prefVersions dd{margin-top:0;font-size:12px}
+ #prefPanel-updates .prefUpdateHead strong{gap:6px;font-size:14px}
+ #prefCheckUpdate{min-width:0;padding-inline:7px}
+ #prefDownload .prefRow{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:3px}
+ #prefDownload .prefRowText{display:contents}
+ #prefDownloadBytes{grid-column:1/-1;grid-row:2}
 }
 @media(prefers-reduced-motion:reduce){
  #updateBadge:active,#prefPanel-updates button:active,#prefTab-updates:active{transform:none}
@@ -535,18 +585,46 @@
  #prefPanel-local .prefCredential{padding-top:7px}
 }
 @media(max-width:560px){
- #overlay:has(#prefPanel-local){padding:8px}
- .modal.prefModal:has(#prefPanel-local){width:calc(100vw - 16px);max-height:calc(100vh - 16px)}
- .modal.prefModal:has(#prefPanel-local) :is(.modalHead,.modalFoot,#modalContent){padding:10px 12px}
- .modal.prefModal:has(#prefPanel-local) .modalFoot{flex-wrap:wrap}
- .modal.prefModal:has(#prefPanel-local) .modalFoot button{min-width:0}
- .modal.prefModal:has(#prefPanel-local) .prefScopeNote{display:none}
- .modal.prefModal:has(#prefPanel-local) #prefSources{margin-right:auto}
- #prefRoot[data-pref-tab="local"]>[role="tablist"]:has(#prefTab-local){
+ #overlay:has(.prefModal){padding:8px}
+ .modal.prefModal{width:calc(100vw - 16px);max-height:calc(100vh - 16px)}
+ .modal.prefModal :is(.modalHead,.modalFoot,#modalContent){padding:10px 12px}
+ .modal.prefModal .modalFoot button{min-width:0}
+ .modal.prefModal .prefScopeNote{display:none}
+ .modal.prefModal #prefSources{margin-right:auto}
+ #prefRoot>[role="tablist"]{
   grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row;
  }
- #prefRoot[data-pref-tab="local"] .prefSegBtn{white-space:normal}
- #prefRoot[data-pref-tab="local"]>[role="tablist"]:has(#prefTab-updates[hidden]) #prefTab-dsh{grid-column:1/-1}
+ #prefRoot .prefSegBtn{white-space:normal}
+ #prefTab-updates{grid-column:1/-1}
  #prefPanel-local .prefCredential{justify-content:flex-start}
+}
+
+/* Per-million prices. Keep each source, model and currency with its amounts. */
+#prefRoot[data-pref-tab="rates"] #prefSaveFeedback:empty,.prefRate .prefInlineError:empty{display:none}
+.prefRate{margin:0;gap:9px;scroll-margin-block:8px}
+.prefRateFields,.prefRateAmounts{
+ display:grid;
+ grid-template-columns:minmax(0,1.03fr) minmax(0,1.15fr) 80px auto;
+ gap:8px;
+ align-items:end;
+}
+.prefRateAmounts{grid-template-columns:repeat(3,minmax(0,1fr))}
+.prefRate .prefField{gap:4px}
+.prefRate :is(input,select,button){font-size:12.5px;min-height:33px;padding:6px 8px}
+.prefRate .prefField:has(select){position:relative}
+.prefRate .prefField:has(select)::after{
+ content:"";position:absolute;right:11px;bottom:14px;width:6px;height:6px;
+ border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none;
+}
+.prefRate .prefField select{appearance:none;padding-right:25px;cursor:pointer;text-overflow:ellipsis}
+.prefRateAmounts input{font-variant-numeric:tabular-nums}
+.prefRate [aria-invalid="true"]{border-color:var(--red)}
+.prefRateAdd{align-items:center;gap:8px}
+@media(max-width:510px){
+ .prefRateFields{grid-template-columns:minmax(0,1fr) 73px auto}
+ .prefRate-model{grid-column:1/-1;grid-row:2}
+ .prefRateAmounts{grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) minmax(0,1fr)}
+ .prefRate :is(input,select,button){padding-inline:6px;font-size:12px}
+ .prefRate{padding:9px}
 }
 

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -462,6 +463,8 @@ def _tokens(usage):
         row["cached"] = read
     if _count(raw) and all(n is None or _count(n) for n in (read, written)):
         row["input"] = raw + (read or 0) + (written or 0)
+        if _count(written):
+            row["cacheWrite"] = written
     if _count(output):
         row["output"] = output
         if "input" in row:
@@ -477,7 +480,8 @@ def _totals(result):
         rows = [_tokens(row) for row in table.values()]
         if all("total" in row for row in rows):
             session = {key: sum(row[key] for row in rows)
-                       for key in ("input", "output", "total", "cached") if all(key in row for row in rows)}
+                       for key in ("input", "output", "total", "cached", "cacheWrite")
+                       if all(key in row for row in rows)}
             return "session", session
     return "turn", _tokens(result.get("usage"))
 
@@ -527,7 +531,16 @@ class _Stream:
             scope, counts = _totals(result)
             if counts:
                 event.update(scope=scope, **counts)
-            model, window = _window_size(model, result.get("modelUsage"))
+            # The CLI estimate includes restored history and child agents even
+            # when only the current main-loop token counts are available.
+            # https://code.claude.com/docs/en/agent-sdk/cost-tracking
+            cost = result.get("total_cost_usd")
+            if _count(cost) or (type(cost) is float and math.isfinite(cost) and cost >= 0):
+                event.update(costUSD=cost, costScope="session")
+            table = result.get("modelUsage")
+            if isinstance(table, dict) and len(table) > 1 and (counts or "costUSD" in event):
+                event["mixedModels"] = True
+            model, window = _window_size(model, table)
             if window:
                 event["window"] = window
         if self.context is not None:

@@ -158,46 +158,44 @@ class TestSupervisorSkill(unittest.IsolatedAsyncioTestCase):
                 product = step("edit", self.worker) | dict(deliverable="修改入口并完成自测")
                 plan.finish(proposal(product, intent="edit"))
                 writer = await self.turn(self.worker)
-                self.assertTrue(writer.bee["write"])
+                self.assertFalse(writer.bee["write"])
                 self.assertTrue(self.turns.empty())
-                if receipt:
-                    writer.event("file", op="edit", path="entry.py", phase="done", ref="entry")
-                writer.finish("已修改 entry.py，自测通过")
+                path = self.root / "entry.py"
+                if not receipt:
+                    writer.finish("已修改 entry.py，自测通过")
+                    await self.drain(error=True)
+                    self.assertEqual(run["approval"]["status"], "blocked")
+                    self.assertEqual(run["participants"][self.worker]["work"]["edits"], 0)
+                    self.assertEqual([s["edits"] for s in run["steps"]], [0, 0])
+                    self.assertFalse(path.exists())
+                    self.assertFalse(self.public(run))
+                    self.assertTrue(self.turns.empty())
+                    continue
+                writer.finish(fixtures.offer("entry.py", "print(42)"))
                 audit = await self.turn(self.review)
                 self.assertFalse(audit.bee["write"])
-                self.assertIn("已修改 entry.py，自测通过", audit.prompt)
+                self.assertIn("print(42)", audit.prompt)
                 self.assertEqual(run["steps"][1]["after"], ["edit"])
-                audit.finish("已核对入口逻辑")
+                audit.finish(fixtures.vote(run, reason="已核对入口逻辑"))
                 wrap = await self.turn(self.king)
                 self.assertIn("已核对入口逻辑", wrap.prompt)
                 self.assertEqual(self.public(run), [])
                 self.assertEqual([s["member"] for s in run["steps"]], [self.worker, self.review])
                 for ident in (self.worker, self.review):
-                    person = run["participants"][ident]
-                    work = person["work"]
-                    self.assertEqual((work["assigned"], work["returned"]), (1, 1))
-                    self.assertIn(person["name"] + " 已回复 1/1 步", wrap.prompt)
-                if receipt:
-                    self.assertNotIn("未收到以下写入步骤", wrap.prompt)
-                    self.assertIn("文件操作回执 1 个路径", wrap.prompt)
-                    summary = "收到入口修改回执"
-                else:
-                    self.assertIn("未收到以下写入步骤", wrap.prompt)
-                    self.assertIn("待核实", wrap.prompt)
-                    summary = "入口修改待核实"
-                wrap.finish(summary)
+                    work = run["participants"][ident]["work"]
+                    self.assertEqual((work["assigned"], work["returned"], work["edits"]), (1, 1, 0))
+                self.assertFalse(path.exists())
+                wrap.finish(fixtures.vote(run, answer="入口已审核"))
                 await self.drain()
-                self.assertEqual(self.public(run), [(self.king, summary)])
-                self.assertEqual(run["participants"][self.worker]["work"]["edits"], int(receipt))
-                self.assertEqual([s["edits"] for s in run["steps"]], [int(receipt), 0])
-                if receipt:
-                    self.assertNotEqual(run.get("verification"), "unverified")
-                    changes = [t for t in self.app.snapshot()["transfers"] if t.get("run") == run["id"]
-                               and t["kind"] == "edit" and t["phase"] == "done"]
-                    self.assertEqual([(t["actor"], t["step"], t["path"]) for t in changes],
-                                     [(self.worker, "edit", "entry.py")])
-                else:
-                    self.assertEqual(run["verification"], "unverified")
+                self.assertEqual(path.read_text(), "print(42)")
+                self.assertEqual(self.public(run), [(self.king, run["summary"])])
+                self.assertEqual(run["participants"][self.worker]["work"]["edits"], 1)
+                self.assertEqual([s["edits"] for s in run["steps"]], [1, 0])
+                self.assertEqual(run["verification"], "published")
+                changes = [t for t in self.app.snapshot()["transfers"] if t.get("run") == run["id"]
+                           and t["kind"] == "write" and t["phase"] == "done"]
+                self.assertEqual([(t["source"], t["actor"], t["step"], t["path"]) for t in changes],
+                                 [(self.king, self.worker, "edit", "entry.py")])
                 self.assertTrue(self.turns.empty())
 
     async def test_partial_return_survives_reopen_without_credit_for_the_skipped_review(self):

@@ -78,6 +78,33 @@ class Versions(unittest.TestCase):
             self.assertEqual(ctx.load_verify_locations.call_count, 1)
 
 
+class DesktopForwarder(unittest.TestCase):
+    def test_tunnel_uses_only_credential_free_loopback_from_system_settings(self):
+        self.enterContext(patch.dict("os.environ", {}, clear=True))
+        bypass = self.enterContext(patch("urllib.request.proxy_bypass", return_value=False))
+        proxies = self.enterContext(patch("urllib.request.getproxies"))
+        self.enterContext(patch.object(https_client.sys, "platform", "darwin"))
+        ctor = self.enterContext(patch.object(http.client, "HTTPSConnection"))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        host = "release-assets.githubusercontent.com"
+        proxies.return_value = {"https": "http://127.0.0.1:8765"}
+        client = https_client.github_connection(host, timeout=9, context=ctx)
+        ctor.assert_called_once_with("127.0.0.1", 8765, timeout=9, context=ctx)
+        client.set_tunnel.assert_called_once_with(host, 443)
+        bypass.return_value = True
+        self.assertIsNone(https_client._system_forwarder(host))
+        bypass.return_value = False
+        for url in ("http://user:pass@localhost:80", "http://localhost:65536", "http://localhost:8765/path",
+                    "https://localhost:443", "http://localhost.bad.example:1234", "http://example.org:9876",
+                    "http://127.0.0.1:9900?access=example", "http://localhost:20\\n"):
+            proxies.return_value = {"https": url}
+            self.assertIsNone(https_client._system_forwarder(host))
+        with patch.dict("os.environ", {"HTTPS_PROXY": "http://127.0.0.1:1234"}):
+            self.assertIsNone(https_client._system_forwarder(host))
+        with self.assertRaises(ValueError):
+            https_client.github_connection("github.com.example.org", timeout=9, context=ctx)
+
+
 class Transport(unittest.IsolatedAsyncioTestCase):
     async def test_no_credentials_or_external_urls(self):
         for chunked in (True, False):
@@ -85,7 +112,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             c.getresponse.return_value = response(value=STABLE | {
                 "html_url": "https://example.invalid", "assets": [{"name": MARKER}], "body": MARKER
             }, headers={"ETag": ETAG}, chunked=chunked)
-            with patch.dict("os.environ", {"GH_TOKEN": MARKER, "DEEPSEEK_API_KEY": MARKER}), \
+            with patch.object(https_client, "_system_forwarder", return_value=None), \
+                    patch.dict("os.environ", {"GH_TOKEN": MARKER, "DEEPSEEK_API_KEY": MARKER}), \
                     patch.object(http.client, "HTTPSConnection", return_value=c) as ctor:
                 result = await updates.read_github("")
             self.assertEqual(result, ("1.10.0", ETAG))

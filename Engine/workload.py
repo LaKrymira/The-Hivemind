@@ -16,6 +16,9 @@ class _Turn:
 class Workload:
     def __init__(self, run):
         self._run = run
+        self._started = monotonic_ns()
+        self._active_since = self._started
+        self._active_ns = 0
         self._planned = False
         self._pending = {}
         self._active = {}
@@ -50,7 +53,10 @@ class Workload:
                 or (detail is not None and self._pending[key] is not detail)):
             return
         del self._pending[key]
-        self._active[ident] = _Turn(detail, monotonic_ns())
+        now = monotonic_ns()
+        if not self._active:
+            self._active_since = now
+        self._active[ident] = _Turn(detail, now)
         self._run["participants"][ident]["work"]["started"] += 1
 
     def receipt(self, ident, info, path, phase, previous):
@@ -90,9 +96,15 @@ class Workload:
         active = self._active.get(ident)
         if not active or active.detail is not detail:
             return
+        self._finish_at(ident, active, status, monotonic_ns())
+
+    def _finish_at(self, ident, active, status, now):
         del self._active[ident]
+        # A continuous interval ends only when its last member finishes.
+        if not self._active:
+            self._active_ns += max(0, now - self._active_since)
         work = self._run["participants"][ident]["work"]
-        self._elapsed[ident] += max(0, monotonic_ns() - active.start)
+        self._elapsed[ident] += max(0, now - active.start)
         work["elapsedMs"] = self._elapsed[ident] // 1_000_000
         if status == "done":
             work["returned"] += 1
@@ -105,16 +117,24 @@ class Workload:
             self._earlier.setdefault(ident, set()).update(active.paths)
 
     def close(self):
-        """Reconcile pre-dispatch errors and dependency skips, then release the run."""
+        """Freeze all outstanding turns at one instant, including cancellation."""
+        if self._run is None:
+            return
+        end = monotonic_ns()
         for ident, active in tuple(self._active.items()):
             row = active.detail or self._run["participants"][ident]
-            self.finish(ident, active.detail, row.get("status"))
+            self._finish_at(ident, active, row.get("status"), end)
         for (ident, _), row in self._pending.items():
             work = self._run["participants"][ident]["work"]
             if row.get("status") == "error":
                 work["failed"] += 1
             elif row.get("status") != "stopped":  # Stops are displayed separately.
                 work["skipped"] += 1
+        # Elapsed spans the whole run. Active and member time cover assigned
+        # execution turns only. Aggregate nanoseconds before converting to ms.
+        self._run["work"] = dict(elapsedMs=max(0, end - self._started) // 1_000_000,
+                                 activeMs=self._active_ns // 1_000_000,
+                                 memberMs=sum(self._elapsed.values()) // 1_000_000)
         self._pending.clear()
         self._earlier.clear()
         self._elapsed.clear()

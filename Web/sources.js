@@ -155,7 +155,7 @@
    <dt>主管</dt><dd>${leader ? `<strong>${escHtml(leader)}</strong>（Supervisor1）分工、验收并答复。` : '勾选来源后可选主控。'}派工时自动加载主控技能。</dd>
    <dt>组员</dt><dd>${workers}（Worker）执行 · Reviewer1 复核 · Liaison1 起草</dd>
    <dt>文件工具</dt><dd>${escHtml(access)}</dd>
-   <dt>写入许可</dt><dd>修改文件前，在「成员设置」中为有工具的 Worker 勾选「允许修改项目文件」。</dd>
+   <dt>写入许可</dt><dd>在「成员设置」中选能提交文件提案的 Worker。逐级审批和主管终审通过后，工作台才写入。</dd>
   </dl>`;
  }
 

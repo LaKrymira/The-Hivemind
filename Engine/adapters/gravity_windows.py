@@ -31,6 +31,9 @@ _INSTALL = "请将官方 Antigravity CLI 1.6.0 或更新版本安装到 %LOCALAP
 _LOGIN = "请先在终端运行 agy 登录，并检查模型权限和网络。"
 _INVALID = "Antigravity CLI 返回的事件与本轮不符，未自动重发。"
 _SCOPE = "Windows 仅支持独立的 Antigravity CLI 任务，不能接入原会话或保证临时会话不留存。"
+_UNMANAGED = "Antigravity 隔离任务不允许自行创建原生子代理，已中止审批。"
+_READ_TOOLS = {"view_file", "read_file", "view_file_outline", "view_code_item", "list_dir",
+               "list_directory", "find_by_name", "grep_search", "search_file", "search_code"}
 _FILES = {"view_file": "read", "read_file": "read", "view_file_outline": "read",
           "write_to_file": "write", "write_file": "write", "edit_file": "edit",
           "replace_file_content": "edit", "multi_replace_file_content": "edit",
@@ -237,14 +240,96 @@ def _arguments(root, model, write):
     return args
 
 
+def _usage_fields(usage):
+    if not isinstance(usage, dict):
+        return {}
+    return {k: usage[v] for k, v in (("input", "input_tokens"), ("output", "output_tokens"),
+                                      ("cached", "cache_read_tokens"), ("total", "total_tokens"))
+            if type(usage.get(v)) is int and 0 <= usage[v] < 10**14}
+
+
+def _turn_usage(usage, steps):
+    """Use the final receipt once. Only fold in a provably separate cache."""
+    fields = _usage_fields(usage)
+    raw, cached = fields.get("input"), fields.get("cached")
+    if raw is None or not cached:
+        return fields
+    out, total = fields.get("output"), fields.get("total")
+    # Google's headless example has 278 input, 30214 read, 4 output, 282
+    # total. Other receipts already include cache in input. In ambiguous
+    # cases preserve the reported input instead of adding hits twice.
+    separate = cached > raw or (out is not None and total == raw + cached + out)
+    if not separate and any(row[1] > row[0] for row in steps.values()):
+        # A cache-heavy step can be masked by other steps. Require all
+        # three step aggregates to agree with the final receipt first.
+        separate = tuple(map(sum, zip(*steps.values()))) == (raw, cached, out)
+    if separate:
+        fields["input"] = raw + cached
+        if out is not None and total in (None, raw + out):
+            fields["total"] = fields["input"] + out
+        elif total is not None and total < fields["input"]:
+            fields.pop("total")
+    return fields
+
+
+def _native_dispatch(data):
+    """Inspect typed invocation fields only, never text, init.tools or usage."""
+    # https://antigravity.google/docs/hooks/#agent-collaboration
+    tool = data.get("tool_info")
+    names = (data.get("tool_name"), tool.get("name") if isinstance(tool, dict) else None,
+             data.get("step_type"))
+    if any(isinstance(name, str) and name.strip().lower() in
+           ("invoke_subagent", "invoke_subagents", "define_subagent", "spawn_subagent")
+           for name in names):
+        return True
+    # The CLI can send subagent_info instead of tool_info. Empty arrays
+    # and aggregate counters do not identify a child or an invocation.
+    def child(row):
+        if isinstance(row, str):
+            return bool(row.strip())
+        return isinstance(row, dict) and any(row.get(key) for key in (
+            "conversation_id", "conversationId", "subagent_id", "agent_id", "id",
+            "role", "type_name", "log_uri", "workspace_uris"))
+
+    info = data.get("subagent_info")
+    if isinstance(info, dict):
+        if "subagents" not in info and child(info):
+            return True
+        info = info.get("subagents")
+    return any(isinstance(rows, list) and any(map(child, rows))
+               for rows in (info, data.get("subagents")))
+
+
+def _check_managed_tool(root, step):
+    name, info = step.get("tool_name"), step.get("tool_info") or {}
+    if (not isinstance(name, str) or name not in _READ_TOOLS or not isinstance(info, dict)
+            or info.get("name", name) != name or info.get("error") is not None):
+        raise Problem("Antigravity 工具未通过只读检查，本轮已停止。")
+    params = info.get("parameters")
+    if isinstance(params, dict):
+        for key in ("TargetFile", "AbsolutePath", "FilePath", "Path", "file_path",
+                    "DirectoryPath", "SearchPath", "SearchDirectory"):
+            if key in params:
+                path = params[key]
+                if (not isinstance(path, str) or not Path(path).is_absolute()
+                        or ".." in Path(path).parts or not Path(path).is_relative_to(root)
+                        or not winpaths.link_free(root, Path(path).relative_to(root).as_posix())):
+                    raise Problem("Antigravity 请求读取项目外的文件，本轮已停止。")
+
+
 class _Stream:
-    def __init__(self, root, cwd, emit):
+    def __init__(self, root, cwd, emit, *, managed=False):
         self.root, self.cwd, self.emit = root, cwd, emit
+        self.managed = managed
+        self.blocked = False
         self.cid = self.result = None
         self.last_tool = None
         self.model = ""
+        self.steps = {}
 
     def __call__(self, event):
+        if self.blocked:
+            raise Problem(_UNMANAGED)
         if self.result is not None or not isinstance(event, dict):
             raise Problem(_INVALID)
         kind = event.get("event")
@@ -258,6 +343,9 @@ class _Stream:
                 raise Problem(_INVALID)
             if data.get("permission_mode") not in ("request-review", "strict"):
                 raise Problem("Antigravity CLI 未确认本轮的权限限制，已停止。")
+            if self.managed and (data.get("agent_mode", "plan") != "plan"
+                                 or data.get("sandbox", True) is not True):
+                raise Problem("Antigravity CLI 未启用要求的只读模式，已停止。")
             self.cid = cid
             model = data.get("model")
             if isinstance(model, str) and _MODEL.fullmatch(model) and clean(model) == model:
@@ -282,22 +370,44 @@ class _Stream:
             raise Problem("Antigravity CLI 本轮未完成。" + _LOGIN)
         if not self.cid or data.get("conversation_id") != self.cid:
             raise Problem(_INVALID)
+        if self.managed and _native_dispatch(data):
+            # Latch both the stream and Studio's approval guard. Withhold
+            # private child IDs, roles, prompts, file URIs and logs.
+            self.blocked = True
+            try:
+                self.emit(dict(type="child", status="error", text=_UNMANAGED))
+            except ValueError:
+                pass  # Studio deliberately raises after setting guardError.
+            raise Problem(_UNMANAGED)
         if kind == "result":
             if (type(data.get("num_turns")) is not int or data["num_turns"] != 1 or data.get("error")
                     or not isinstance(data.get("response"), str) or not data["response"].strip()):
                 raise Problem(_INVALID)
             self.result = data
         elif kind == "step_update":
+            index = data.get("step_index")
+            if data.get("state") == "DONE" and type(index) is int and index >= 0:
+                fields = _usage_fields(data.get("usage"))
+                if {"input", "cached", "output"} <= fields.keys():
+                    self.steps[index] = fields["input"], fields["cached"], fields["output"]
             if data.get("step_type") == "agent_response":
                 delta = data.get("text_delta")
                 if isinstance(delta, str) and delta:
                     self.emit(dict(type="delta", text=delta))
             elif data.get("step_type") == "tool":
+                # A subagent metadata frame can replace tool_info entirely.
+                # Its typed children were checked above. With no invocation,
+                # an empty list or summary has no file/tool event to project.
+                if (self.managed and "subagent_info" in data and not data.get("tool_name")
+                        and not data.get("tool_info")):
+                    return
                 self._tool(data)
         else:
             raise Problem(_INVALID)
 
     def _tool(self, step):
+        if self.managed:
+            _check_managed_tool(self.root, step)
         info = step.get("tool_info")
         info = info if isinstance(info, dict) else {}
         name, params = step.get("tool_name"), info.get("parameters")
@@ -330,17 +440,17 @@ class _Stream:
             self.emit(event)
 
     def finish(self):
+        if self.blocked:
+            raise Problem(_UNMANAGED)
         if self.result is None:
             raise Problem("Antigravity CLI 没有返回本轮完成回执，未自动重发。")
-        usage = self.result.get("usage")
-        if isinstance(usage, dict):
-            fields = {k: usage[v] for k, v in (("input", "input_tokens"), ("output", "output_tokens"),
-                                               ("cached", "cache_read_tokens"), ("total", "total_tokens"))
-                      if type(usage.get(v)) is int and 0 <= usage[v] < 10**14}
-            if fields:
-                if self.model:
-                    fields["model"] = self.model
-                self.emit(dict(type="usage", scope="turn", **fields))
+        # Result counters are cumulative. Each process only accepts a
+        # single turn (num_turns == 1), so this is exactly one turn's usage.
+        fields = _turn_usage(self.result.get("usage"), self.steps)
+        if fields:
+            if self.model:
+                fields["model"] = self.model
+            self.emit(dict(type="usage", scope="turn", **fields))
         self.emit(dict(type="status", text="Antigravity CLI · 已回复"))
         return self.result["response"]
 
@@ -355,7 +465,8 @@ class Adapter:
         self.model = bee.get("model") or ""
         if self.model and (not isinstance(self.model, str) or not _MODEL.fullmatch(self.model)):
             raise Problem("请选择 agy models 列出的模型 ID。")
-        self.write = bee.get("role") == "worker" and bee.get("write") is True
+        self.managed = bee.get("managed") is True
+        self.write = not self.managed and bee.get("role") == "worker" and bee.get("write") is True
         self.emit = emit
         self._closed = False
         self._task = None
@@ -368,9 +479,11 @@ class Adapter:
                 if _workspace(str(self.root)) != self.root:
                     raise Problem("工作间路径已改变，请重新选择。")
                 _check_extensions(self.root)
-                stream = _Stream(self.root, cwd, self.emit)
+                stream = _Stream(self.root, cwd, self.emit, managed=self.managed)
                 args = [binary, *_arguments(self.root, self.model, self.write)]
                 note = "项目是通过 --add-dir 添加的唯一目录，当前目录仅为临时启动目录。请只处理项目内的文件。"
+                if self.managed:
+                    note += "只可读取项目文件，禁止转派或新建子代理，直接返回文本。"
                 payload = json.dumps(dict(event="user", message=dict(content=note + "\n\n" + prompt)),
                                      ensure_ascii=False).encode("utf-8") + b"\n"
                 code, _ = await _invoke(args, cwd, env, payload=payload, stream=stream)

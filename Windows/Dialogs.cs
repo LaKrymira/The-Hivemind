@@ -56,26 +56,190 @@ internal static class CredentialDialog
 internal sealed class QuotaWindow : Form
 {
     public event Action? ShowDetails;
+    public event Action? ShowProject;
     public event Action? RefreshRequested;
+    private readonly ProjectButton project = new();
+    private readonly ToolTip hints = new() { ShowAlways = true, AutoPopDelay = 14000 };
     private readonly ListView report = new()
     {
         Dock = DockStyle.Fill, View = View.Details, HeaderStyle = ColumnHeaderStyle.Nonclickable,
         FullRowSelect = true, BorderStyle = BorderStyle.None, ShowItemToolTips = true, MultiSelect = false
     };
-    private readonly Label total = new() { AutoSize = true, Padding = new Padding(4, 6, 2, 0) };
+    private readonly Label total = new() { AutoEllipsis = true, Height = 30, TextAlign = ContentAlignment.MiddleRight };
     private static readonly Dictionary<string, string> Titles = new()
     {
         ["codex"] = "Codex", ["gravity"] = "Antigravity", ["dsh"] = "DeepSeek Harness", ["local"] = "本地模型"
     };
     private readonly Button refresh = new() { Text = "刷新", AutoSize = true };
     private readonly System.Windows.Forms.Timer expiry = new();
-    private (long At, int Index, List<QuotaRow> Rows)? pending;
+    private sealed record Source(List<(QuotaRow Row, long Until)> Values, List<QuotaRow> Expired);
+    private readonly List<Source> sources = [];
+    private readonly List<QuotaRow> contexts = [];
     private List<QuotaRow>? previous;
     private static double? Number(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<double>(out var n) && double.IsFinite(n) && n >= 0 ? n : null;
 
     private static long Timestamp(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<long>(out var ms) && ms is > 0 and <= 253402300799999 ? ms : 0;
+
+    private static long Deadline(JsonObject? record, string until, string sampled)
+    {
+        long expiry = Timestamp(record?[until]);
+        long at = Timestamp(record?[sampled]);
+        return expiry > 0 || at == 0 ? expiry : at + 900_000;
+    }
+
+    private static string LabelText(JsonNode? value) =>
+        value is JsonValue v && v.TryGetValue<string>(out var text)
+            ? text.Replace('\r', ' ').Replace('\n', ' ').Trim() : "";
+
+    // A single native button retains keyboard activation and accessibility even
+    // when space is tight. The gauge counts rounds only. A full bar can still be
+    // waiting for a decision or blocked, so never derive a stage from the count.
+    internal sealed class ProjectButton : Button
+    {
+        private string stage = "", tone = "", rounds = "", activity = "", evidence = "";
+        private bool hover, down;
+        internal double? Fraction { get; private set; }
+        private int Px(int value) => LogicalToDeviceUnits(value);
+
+        internal ProjectButton()
+        {
+            Dock = DockStyle.Top;
+            Name = "projectProgress";
+            Cursor = Cursors.Hand;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            UseMnemonic = false;
+            TabIndex = 0;
+            Visible = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+
+        internal void UpdateProject(JsonObject state, ToolTip hints)
+        {
+            string root = LabelText(state["root"]);
+            var p = state["projectProgress"] as JsonObject;
+            int Count(string key) => p?[key] is JsonValue n && n.TryGetValue<int>(out int value) && value > 0 ? value : 0;
+            string name = LabelText(p?["name"]);
+            if (name.Length == 0) name = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+            if (root.Length == 0)
+            {
+                Visible = false;
+                Text = stage = tone = rounds = activity = evidence = "";
+                AccessibleName = AccessibleDescription = "";
+                Fraction = null;
+                hints.SetToolTip(this, "");
+                return;
+            }
+            int done = Count("done"), total = Count("total");
+            int working = Count("working"), waiting = Count("waiting"), assistants = Count("assistants");
+            int approved = Count("approved"), approvals = Count("approvals"), files = Count("files");
+            string status = LabelText(p?["stage"]), color = LabelText(p?["tone"]);
+            if (status.Length == 0) status = "进度未上报";
+            double? ratio = total > 0 && done <= total ? (double)done / total : null;
+            string label = ratio.HasValue ? $"回合 {done}/{total}" : done > 0 ? $"已完成 {done} 回合" : "";
+            var live = new List<string>();
+            var facts = new List<string>();
+            if (working > 0) live.Add($"{working} 工作中");
+            if (waiting > 0) live.Add($"{waiting} 待处理");
+            if (assistants > 0) facts.Add($"{assistants} 助手运行中");
+            if (approvals > 0 && approved <= approvals) facts.Add($"审批 {approved}/{approvals}");
+            if (files > 0) facts.Add($"已写入 {files} 个文件");
+            string active = string.Join("  ·  ", live), extra = string.Join("  ·  ", facts);
+            string detail = LabelText(p?["detail"]);
+            if (label.Length + active.Length + extra.Length == 0) active = detail;
+            if (detail.Length == 0)
+                detail = string.Join(" · ", new[] { label, active, extra }.Where(s => s.Length > 0));
+            string description = detail.Length == 0 ? status : status + "\r\n" + detail;
+            if (Text == name && stage == status && tone == color && rounds == label &&
+                activity == active && evidence == extra && AccessibleDescription == description) return;
+            Text = name;
+            (stage, tone, rounds, activity, evidence, Fraction) = (status, color, label, active, extra, ratio);
+            AccessibleName = "在主窗口查看项目 " + name;
+            AccessibleDescription = description;
+            hints.SetToolTip(this, name + "\r\n" + description + "\r\n在主窗口查看任务");
+            Height = Px(42 + (rounds.Length + activity.Length > 0 ? 24 : 0) + (evidence.Length > 0 ? 23 : 0));
+            Visible = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = e.Button == MouseButtons.Left; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { down = false; Invalidate(); base.OnMouseCaptureChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            bool contrast = SystemInformation.HighContrast;
+            Color ink = contrast ? SystemColors.WindowText : Color.FromArgb(43, 41, 41);
+            Color muted = contrast ? ink : Color.FromArgb(98, 92, 84);
+            Color accent = contrast ? SystemColors.Highlight : tone switch
+            {
+                "active" or "done" => Color.FromArgb(8, 120, 88),
+                "blocked" => Color.FromArgb(171, 54, 44),
+                "waiting" => Color.FromArgb(139, 83, 11),
+                _ => muted
+            };
+            var paper = contrast ? SystemColors.Window : Color.FromArgb(250, 248, 244);
+            Color Tint(int weight) => Color.FromArgb(
+                (paper.R * (100 - weight) + accent.R * weight) / 100,
+                (paper.G * (100 - weight) + accent.G * weight) / 100,
+                (paper.B * (100 - weight) + accent.B * weight) / 100);
+            g.Clear(hover && !contrast ? Tint(down ? 12 : 5) : paper);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var heading = new Font(Font, FontStyle.Bold);
+            const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            int pad = Px(12), gap = Px(8), right = Width - pad, row = Px(24);
+            int Measure(string s) => TextRenderer.MeasureText(g, s, Font, new Size(4096, row),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            void Draw(string s, int x, int y, int w, Color color, Font? font = null)
+            {
+                if (w > 0 && s.Length > 0)
+                    TextRenderer.DrawText(g, s, font ?? Font, new Rectangle(x, y, w, row), color, flags);
+            }
+            void Capsule(int x, int y, int width, int height, Color color)
+            {
+                if (width <= 0) return;
+                int end = Math.Min(width, height);
+                using var brush = new SolidBrush(color);
+                g.FillEllipse(brush, x, y, end, height);
+                g.FillRectangle(brush, x + end / 2, y, width - end, height);
+                g.FillEllipse(brush, x + width - end, y, end, height);
+            }
+            int badge = Math.Min(Width * 2 / 5, Measure(stage) + 2 * gap);
+            int start = right - Px(16) - badge;
+            Draw(Text, pad, Px(9), start - gap - pad, ink, heading);
+            Capsule(start, Px(10), badge, Px(22), contrast ? accent : Tint(10));
+            Draw(stage, start + gap, Px(9), badge - 2 * gap, contrast ? SystemColors.HighlightText : accent);
+            using var arrow = new Pen(muted, Px(2));
+            g.DrawLines(arrow, new Point[] { new(right - Px(5), Px(17)), new(right - Px(1), Px(21)),
+                                             new(right - Px(5), Px(25)) });
+            int y = Px(35);
+            if (rounds.Length + activity.Length > 0)
+            {
+                int available = right - pad;
+                int label = rounds.Length == 0 ? 0 : Math.Min(Measure(rounds) + gap, available / 2);
+                int tail = Math.Min(Measure(activity), Math.Max(0, available - label - (Fraction.HasValue ? Px(46) : 0)));
+                Draw(rounds, pad, y, label, ink);
+                Draw(activity, Fraction.HasValue ? right - tail : pad + label, y, tail, muted);
+                if (Fraction is double progress)
+                {
+                    int length = available - label - tail - (tail == 0 ? 0 : gap);
+                    int top = y + Px(10);
+                    Capsule(pad + label, top, length, Px(5), contrast ? SystemColors.GrayText : Color.FromArgb(228, 224, 216));
+                    Capsule(pad + label, top, (int)Math.Round(length * progress), Px(5), accent);
+                }
+                y += row;
+            }
+            Draw(evidence, pad, y, right - pad, muted);
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -3, -3));
+        }
+    }
 
     private static string? Money(JsonNode? node)
     {
@@ -124,113 +288,145 @@ internal sealed class QuotaWindow : Form
 
     public QuotaWindow()
     {
-        Text = "The Hivemind  ·  额度与上下文";
+        SuspendLayout();
+        Text = "The Hivemind  ·  项目进度与额度";
         FormBorderStyle = FormBorderStyle.SizableToolWindow;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
         ShowInTaskbar = false;
+        AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(428, 318);
-        MinimumSize = new Size(386, 180);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(5, 2, 5, 3) };
+        ClientSize = new Size(386, 342);
+        MinimumSize = new Size(310, 254);
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(5, 2, 8, 3), WrapContents = false
+        };
         expiry.Tick += (_, _) => CheckExpiry();
+        VisibleChanged += (_, _) => { if (Visible) CheckExpiry(); };
         var details = new Button { Text = "用量详情", AutoSize = true };
         refresh.Click += (_, _) => RefreshRequested?.Invoke();
         details.Click += (_, _) => ShowDetails?.Invoke();
+        project.Click += (_, _) => ShowProject?.Invoke();
         report.DoubleClick += (_, _) => ShowDetails?.Invoke();
         buttons.Controls.AddRange([refresh, details, total]);
-        report.Columns.Add("来源 / 成员", 166);
-        report.Columns.Add("额度 / 余额 / 上下文", 225);
-        report.Resize += (_, _) => report.Columns[1].Width = Math.Max(120, report.ClientSize.Width - report.Columns[0].Width - 6);
+        buttons.Layout += (_, _) =>
+        {
+            int available = buttons.ClientSize.Width - buttons.Padding.Horizontal - refresh.Width -
+                details.Width - refresh.Margin.Horizontal - details.Margin.Horizontal - total.Margin.Horizontal;
+            total.Width = Math.Max(0, available);
+        };
+        report.Columns.Add("来源 / 成员", 148);
+        report.Columns.Add("剩余额度 / 余额 / 上下文", 227);
+        report.TabIndex = 1;
+        buttons.TabIndex = 2;
+        report.ClientSizeChanged += (_, _) =>
+        {
+            int width = Math.Max(0, report.ClientSize.Width - LogicalToDeviceUnits(5));
+            int first = Math.Min(LogicalToDeviceUnits(166), width * 41 / 100);
+            if (report.Columns[0].Width != first) report.Columns[0].Width = first;
+            if (report.Columns[1].Width != width - first) report.Columns[1].Width = width - first;
+        };
         Controls.Add(report);
+        Controls.Add(project);
         Controls.Add(buttons);
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        ResumeLayout();
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) expiry.Dispose();
+        if (disposing) { expiry.Dispose(); hints.Dispose(); }
         base.Dispose(disposing);
     }
 
-    // Only change the label at the deadline. Never request an account refresh here.
-    private void CheckExpiry()
+    // A single one-shot deadline covers provider freshness, individual resets and
+    // DeepSeek balances. Never refresh an account from the timer or on wake.
+    internal void CheckExpiry()
     {
         expiry.Stop();
-        if (pending is not { } update || previous is null) return;
-        long remaining = update.At - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining > 0)
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), next = long.MaxValue;
+        var rows = new List<QuotaRow>();
+        foreach (var source in sources)
         {
-            expiry.Interval = (int)Math.Min(int.MaxValue, remaining + 20);
-            expiry.Start();
-            return;
+            int start = rows.Count;
+            foreach (var (row, until) in source.Values)
+            {
+                if (until > 0 && until <= now) continue;
+                if (until > 0) next = Math.Min(next, until);
+                rows.Add(row);
+            }
+            if (rows.Count == start) rows.AddRange(source.Expired);
         }
-        pending = null;
-        var rows = previous.ToList();
-        for (int i = 0; i < update.Rows.Count; i++) rows[update.Index + i] = update.Rows[i];
+        rows.AddRange(contexts);
+        if (rows.Count == 0) rows.Add(("暂无数据", "请选择接入来源", ""));
         Present(rows);
+        if (next == long.MaxValue) return;
+        expiry.Interval = (int)Math.Min(int.MaxValue, next - now + 20);
+        expiry.Start();
     }
 
     public void UpdateReport(JsonObject state)
     {
         // Retain only the numbers and short labels needed by the floating panel.
-        var rows = new List<QuotaRow>();
-        var now = DateTimeOffset.UtcNow;
-        bool canRefresh = !string.IsNullOrEmpty(state["root"]?.ToString());
-        pending = null;
-        foreach (var key in state["preferences"]?["sources"]?.AsArray() ?? new JsonArray())
+        project.UpdateProject(state, hints);
+        sources.Clear();
+        contexts.Clear();
+        bool canRefresh = LabelText(state["root"]).Length > 0;
+        var selected = (state["preferences"] as JsonObject)?["sources"] as JsonArray;
+        var providers = state["providers"] as JsonObject;
+        foreach (var key in selected ?? new JsonArray())
         {
             var name = key?.ToString() ?? "";
             if (!Titles.TryGetValue(name, out var label)) continue;
-            var provider = state["providers"]?[name];
+            var provider = providers?[name] as JsonObject;
             if (name == "dsh")
             {
                 var balance = provider?["balance"] as JsonObject;
                 var status = balance?["status"]?.ToString();
                 canRefresh = status != "loading";
-                long until = Timestamp(balance?["expiresAt"]);
-                bool expired = until > 0 && until <= now.ToUnixTimeMilliseconds();
-                if (status == "ready" && until > 0 && !expired)
-                    pending = (until, rows.Count, BalanceRows(balance, true));
-                rows.AddRange(BalanceRows(balance, expired));
+                long until = status == "ready" ? Deadline(balance, "expiresAt", "sampledAt") : 0;
+                sources.Add(new(BalanceRows(balance, false).Select(row => (row, until)).ToList(),
+                                until > 0 ? BalanceRows(balance, true) : []));
                 continue;
             }
-            int before = rows.Count;
-            bool stale = Number(provider?["limitAt"]) is double at && at < now.ToUnixTimeMilliseconds() - 900_000;
-            if (!stale && provider?["limits"] is JsonArray limits)
+            var values = new List<(QuotaRow Row, long Until)>();
+            long expires = Deadline(provider, "limitUntil", "limitAt");
+            if (provider?["limits"] is JsonArray limits)
             {
-                foreach (var limit in limits)
+                foreach (var limit in limits.OfType<JsonObject>())
                 {
-                    if (Number(limit?["percent"]) is not double used || used > 100) continue;
-                    var reset = Number(limit?["reset"]);
-                    if (reset is > 0 && reset < now.ToUnixTimeSeconds()) continue;
-                    var when = reset is > 0 and < 253402300799
-                        ? " · " + DateTimeOffset.FromUnixTimeSeconds((long)reset.Value).ToLocalTime().ToString("MM-dd HH:mm") + " 重置" : "";
-                    rows.Add((label, $"{limit?["name"]}  {100 - used:0.#}%", when.TrimStart(' ', '·')));
+                    if (Number(limit["percent"]) is not double used || used > 100) continue;
+                    // The engine supplies reset in seconds, including fractional seconds.
+                    var seconds = Number(limit["reset"]);
+                    long reset = seconds is > 0 and < 253402300799 ? (long)Math.Ceiling(seconds.Value * 1000) : 0;
+                    long until = reset == 0 ? expires : expires == 0 ? reset : Math.Min(reset, expires);
+                    string when = reset == 0 ? "" :
+                        DateTimeOffset.FromUnixTimeMilliseconds(reset).ToLocalTime().ToString("MM-dd HH:mm") + " 重置";
+                    string title = LabelText(limit["name"]);
+                    values.Add(((label, $"{title}  {100 - used:0.#}%".TrimStart(), when), until));
                 }
             }
-            if (rows.Count == before) rows.Add((label, stale ? "已过期" : "未上报额度", ""));
+            sources.Add(new(values, [(label, values.Count > 0 ? "已过期" : "未上报额度", "")]));
         }
         double tokens = 0;
         int reporters = 0;
-        foreach (var bee in state["bees"]?.AsArray() ?? new JsonArray())
+        foreach (var bee in (state["bees"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())
         {
-            if (bee?["sourceDisabled"]?.GetValue<bool>() == true) continue;
-            var usage = bee?["usage"];
+            if (bee["sourceDisabled"]?.GetValue<bool>() == true) continue;
+            var usage = bee["usage"] as JsonObject;
             if (Number(usage?["total"]) is double count) { tokens += count; reporters++; }
             string value = "未上报";
             if (Number(usage?["context"]) is double used)
             {
                 value = Number(usage?["window"]) is double size && size > 0
                     ? $"{used:N0} / {size:N0}  ({used / size:P0})" : $"{used:N0}";
-                value = (bee?["contextLive"]?.GetValue<bool>() == true ? "当前 " : "上次 ") + value;
+                value = (bee["contextLive"]?.GetValue<bool>() == true ? "当前 " : "上次 ") + value;
             }
-            rows.Add((bee?["name"]?.ToString() ?? "", value, "上下文 Token"));
+            contexts.Add((LabelText(bee["name"]), value, "上下文 Token"));
         }
-        if (rows.Count == 0) rows.Add(("暂无数据", "请选择接入来源", ""));
         total.Text = reporters > 0 ? $"{tokens:N0} Token" : "Token 未上报";
         refresh.Enabled = canRefresh;
-        Present(rows);
         CheckExpiry();
     }
 
@@ -243,7 +439,12 @@ internal sealed class QuotaWindow : Form
         {
             report.Items.Clear();
             foreach (var r in rows)
-                report.Items.Add(new ListViewItem(new[] { r.Name, r.Value }) { ToolTipText = r.Detail });
+            {
+                string summary = r.Name + "  " + r.Value;
+                string hint = r.Detail.Length == 0 ? summary :
+                    r.Detail.StartsWith(r.Name + " ", StringComparison.Ordinal) ? r.Detail : summary + "\r\n" + r.Detail;
+                report.Items.Add(new ListViewItem(new[] { r.Name, r.Value }) { ToolTipText = hint });
+            }
         }
         finally { report.EndUpdate(); }
     }

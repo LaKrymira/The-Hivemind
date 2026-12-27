@@ -7,10 +7,13 @@ import re
 
 from common import (PROVIDER, ROLE, Store, bee, check, checked, clean, human_name, next_name, preset,
                     stamp, uid, workspace)
+from progress import project_progress
+from fairness import FairSlots
 from project import Changes, preview, allowed
 from relay import Relay
 from workflow import Workflow
 from usage import merge, limits, combined
+from metering import project as project_events
 from canvas import Canvas, point
 from handbook import Books
 from preferences import Preferences, EXTRA, settings_for
@@ -40,6 +43,7 @@ class Studio(Preferences, Workflow, Canvas):
             # The onboarding canvas must not imply a team or a connection before consent.
             self.state["bees"] = [] if self.needs_setup else starter(
                 list(self.selected_sources), private=self.private_mode)
+        self.pipeline = self.admission = None
         self.reset_canvas()
         self.runtime = {}
         self.providers = {}
@@ -61,15 +65,20 @@ class Studio(Preferences, Workflow, Canvas):
         self.background = set()
         self.jobs = {}
         self.live_tasks = {}
+        self.turn_meters = {}
+        # Runtime-only seats never enter the saved roster or handbook directory.
+        self.helpers = {}
+        # Accumulated CLI cost is meaningful only for one running client session.
+        self.meter_costs = {}
         self.locks = {}
         self.gate = asyncio.Event()
         self.gate.set()
         self.write_lock = asyncio.Lock()
-        self.limit = asyncio.Semaphore(3)
+        self.limit = FairSlots(3)
+        self.low_power = False
         self.stopping = self.switching = self.closed = False
         self.generation = 0
         self.configuring = False
-        self.pipeline = None
         self.snapshot_handle = self.save_handle = None
         self.stream_handle = None
         self.stream_ids = set()
@@ -112,6 +121,8 @@ class Studio(Preferences, Workflow, Canvas):
 
     def member(self, ident):
         b = next((b for b in self.bees if b["id"] == ident), None)
+        if b is None and isinstance(ident, str):
+            b = self.helpers.get(ident)
         check(b, "此成员已不在当前蜂群。")
         return b
 
@@ -191,7 +202,7 @@ class Studio(Preferences, Workflow, Canvas):
         providers = self.providers.copy()
         if "dsh" in providers and self.source_enabled("dsh"):
             providers["dsh"] = providers["dsh"] | dict(balance=self.balance.public)
-        return dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
+        state = dict(type="state", root=self.root, bees=bees, providers=providers, room=room,
                     appUpdate=self.updates.public if self.updates.current else None,
                     sourceHints=self._source_hints if not self.root or self.needs_setup else {},
                     preferences=self.public_preferences(),
@@ -202,8 +213,12 @@ class Studio(Preferences, Workflow, Canvas):
                     files=self.changes.files() if self.changes else [],
                     git=self.changes is not None and self.changes.git is not None,
                     relay=self.relay.server is not None, remaining=self.auto_budget,
-                    **{k: self.state[k] for k in ("events", "messages", "runs", "children", "trust",
+                    events=project_events(self.state["events"], self.turn_meters, stamp()),
+                    children=self.state["children"] + (self.pipeline or {}).get("assistants", []),
+                    **{k: self.state[k] for k in ("messages", "runs", "trust",
                                                  "positions", "transfers")})
+        state["projectProgress"] = project_progress(state)
+        return state
 
     def flush(self):
         if self.snapshot_handle:
@@ -232,6 +247,11 @@ class Studio(Preferences, Workflow, Canvas):
         self.send(dict(type="notice", text=clean(text, 1000), error=error))
 
     def record(self, kind, text, ident="", detail="", **extra):
+        meter = self.turn_meters.get(ident)
+        if ident in self.helpers:
+            extra.update(actorName=self.helpers[ident]["name"], owner=self.helpers[ident]["parent"])
+        if meter and kind not in ("link", "member"):
+            extra["turn"] = meter.turn
         if (kind == "child" and ident in self.live_tasks and self.live(ident).get("flowId")):
             extra["run"] = self.live(ident)["flowId"]
         if self.preferences["trimInternal"] and kind in ("start", "done", "plan", "child", "chat"):
@@ -243,6 +263,22 @@ class Studio(Preferences, Workflow, Canvas):
         del items[:-260]
         self.changed()
         return row
+
+    def settle_activity(self, ident, info):
+        meter = self.turn_meters.pop(ident, None)
+        if not meter:
+            return
+        if meter.provider == "cage" and not meter.temporary:
+            self.meter_costs.pop(ident, None)
+            session = self.member(ident).get("session")
+            if session and meter.last_cost is not None and info["status"] == "done":
+                self.meter_costs[ident] = (session, meter.last_cost)
+        anchor = next((e for e in reversed(self.state["events"])
+                       if e["bee"] == ident and e.get("turn") == meter.turn), None)
+        if anchor is None:
+            # A long turn can outlive the bounded activity list.
+            anchor = self.record("status", "本轮用量", ident, turn=meter.turn)
+        anchor["meter"] = meter.receipt(info["status"], info["end"] or stamp())
 
     def message(self, source, target, text, **extra):
         name = {"user": "你", "flow": "流水线", "system": "系统"}.get(source)
@@ -276,12 +312,17 @@ class Studio(Preferences, Workflow, Canvas):
         check(1 <= len(rows) <= 32, "每个工作区可配置 1 至 32 只蜜蜂。")
         check(len({b["name"].casefold() for b in rows}) == len(rows), "请使用不重复的成员名。")
         check(sum(b["role"] == "king" for b in rows) == 1, "请先把 Supervisor 交给另一位成员。")
+        check(sum(b["role"] == "router" for b in rows) <= 1, "每个团队只需一位 Router，请先更换原有 Router 的岗位。")
         sessions = [(b["provider"], b["session"]) for b in rows if b["session"]]
         check(len(sessions) == len(set(sessions)), "该会话已加入，不能重复绑定。")
         by_id = {b["id"]: b for b in rows}
         for b in rows:
             check(b["role"] in ROLE and b["provider"] in PROVIDER, "角色或模型来源无效。")
             check(b["role"] != "king" or (not b["parent"] and b["enabled"]), "Supervisor 必须是启用的主成员。")
+            if b["role"] == "router":
+                check(not b["parent"] and not b["write"] and not b.get("attached") and b["provider"] != "peer",
+                      "Router 独立规划，不绑定原会话、写入文件或担任下级。")
+            check(by_id.get(b["parent"], {}).get("role") != "router", "Router 负责分工，不能作为审批上级。")
             visited = {b["id"]}
             parent = b["parent"]
             while parent:
@@ -389,6 +430,7 @@ class Studio(Preferences, Workflow, Canvas):
                 self._delivered(changed_id, old["mail"], "已更换会话，未回传")
             await self.release(changed_id)
             self.runtime.pop(changed_id, None)
+            self.meter_costs.pop(changed_id, None)
             if old.get("mail"):
                 self.live(changed_id)["mail"] = old["mail"]
         self.sync_books(rows, self.bees)
@@ -430,6 +472,7 @@ class Studio(Preferences, Workflow, Canvas):
                 child["parent"] = ""
         self.sync_books(self.bees)
         self.runtime.pop(ident, None)
+        self.meter_costs.pop(ident, None)
         self.state["children"] = [c for c in self.state["children"] if c["owner"] != ident]
         self.prune_points()
         self.record("member", b["name"] + " 已离开蜂群")
@@ -469,31 +512,32 @@ class Studio(Preferences, Workflow, Canvas):
         issue = self.policy_issue(b)
         check(not issue, issue)
         spec = self.with_settings(dict(b))
-        if phase in ("plan", "wrap"):
-            spec["write"] = False
+        # A roster write grant authorizes a proposal, never a writable client.
+        spec["write"] = False
+        protected = bool(phase and self.pipeline and self.pipeline.get("protected"))
+        if protected:
+            check(not b.get("attached") and b["provider"] != "peer",
+                  "原会话无法隔离，只能选择受控成员。")
+        if protected and b["provider"] == "gravity" and WINDOWS:
+            # Each Windows call is a fresh, plan-only CLI process.
+            spec.update(session="", managed=True)
+            spec.pop("ephemeral", None)
+            async with self._temporary_adapter(spec, self.module("gravity")) as instance:
+                yield instance
+            return
         can_hide = b["provider"] in ("codex", "cage", *EXTRA) and not b.get("attached")
         temp_plan = self.supervisor_only and phase == "plan" and can_hide
-        if (self.private_mode or temp_plan or phase == "contact"
+        if (protected or self.private_mode or temp_plan or phase == "contact"
                 or (phase and self.pipeline and ident in self.pipeline["temporary"])):
-            check(can_hide,
+            check(can_hide or (protected and b["provider"] == "gravity"),
                   "临时分工不能替代已接入的原会话。")
             spec.update(ephemeral=True, session="", noFork=True, managed=True)
             spec.pop("windowsOwnedSession", None)
-            generation = self.generation
-            def push(e):
-                if self.generation != generation or self.temporary.get(ident) is not instance:
-                    return
-                if e.get("type") == "session":
-                    raise ValueError("临时分工返回了持久会话，未改变任何原有绑定。")
-                self.event(ident, e, temporary=True)
-            instance = self.module(b["provider"]).Adapter(self.root, spec, push)
-            self.temporary[ident] = instance
-            try:
+            module = self.module(b["provider"])
+            if protected and b["provider"] == "gravity" and getattr(module, "__name__", "") == "adapters.gravity":
+                module = importlib.import_module("adapters.gravity_readonly")
+            async with self._temporary_adapter(spec, module) as instance:
                 yield instance
-            finally:
-                self.temporary.pop(ident, None)
-                with suppress(Exception):
-                    await asyncio.wait_for(instance.close(), 5)
             return
         # A read-only planning turn must not inherit a Worker's writable
         # sandbox. Changing the mode reopens the same dedicated session ID.
@@ -507,7 +551,28 @@ class Studio(Preferences, Workflow, Canvas):
             await self.release(ident)
         yield self.adapter(spec, no_fork=no_fork)
 
+    @asynccontextmanager
+    async def _temporary_adapter(self, spec, module):
+        ident, generation = spec["id"], self.generation
+        def push(e):
+            if self.generation != generation or self.temporary.get(ident) is not instance:
+                return
+            if e.get("type") == "session":
+                raise ValueError("临时分工返回了持久会话，未改变任何原有绑定。")
+            self.event(ident, e, temporary=True)
+        instance = module.Adapter(self.root, spec, push)
+        self.temporary[ident] = instance
+        if ident in self.turn_meters:
+            self.turn_meters[ident].temporary = True
+        try:
+            yield instance
+        finally:
+            self.temporary.pop(ident, None)
+            with suppress(Exception):
+                await asyncio.wait_for(instance.close(), 5)
+
     def adapter(self, b, *, no_fork=False):
+        b = dict(b, write=False)
         ident = b["id"]
         if ident in self.idle_closers:
             self.idle_closers.pop(ident).cancel()
@@ -680,17 +745,42 @@ class Studio(Preferences, Workflow, Canvas):
     def event(self, ident, e, *, temporary=False):
         kind = e.get("type")
         info = self.live(ident)
+        protected = (temporary and self.pipeline and self.pipeline.get("protected")
+                     and info.get("flowId") == self.pipeline["id"])
+        if protected and kind == "child":
+            self.pipeline["guardError"] = "隔离任务出现未经工作台安排的原生子代理，已中止审批。"
+            raise ValueError(self.pipeline["guardError"])
+        if protected and (kind == "change" or (kind == "file" and e.get("op") != "read")):
+            # Latch the failure even if a transport catches our callback exception.
+            reason = "只读阶段出现了写入请求，已阻止审批。"
+            self.pipeline["guardError"] = reason
+            raise ValueError(reason)
+        if temporary and info.get("phase") in ("proposal", "approval", "inspection", "helper", "helper_plan", "helper_check"):
+            # Raw proposals and ballots never enter stream tails, activity or child records.
+            if kind not in ("usage", "file"):
+                return
+            if kind == "file" and e.get("op") != "read":
+                raise ValueError("只读阶段出现了写入请求，已阻止审批。")
         text = clean(e.get("text"), 16000)
         if kind == "usage":
             b = self.member(ident)
             updated = False
+            # A passive session can keep reporting while a private turn runs.
+            # Only the dispatch's own transport may contribute to its receipt.
+            meter = self.turn_meters.get(ident)
+            at = e.get("sampleAt")
+            if (meter and temporary == (ident in self.temporary)
+                    and (at is None or type(at) is int and meter.start <= at <= stamp() + 5000)):
+                meter.sample(e, temporary=temporary, session=b.get("session", ""),
+                             prior_cost=self.meter_costs.get(ident))
+                updated = True
             if temporary:
-                updated = merge(b, e, info["turn"], temporary=True)
+                updated |= merge(b, e, info["turn"], temporary=True)
             elif type(e.get("sampleAt")) is int:
                 if 0 < e["sampleAt"] <= stamp()+5000 and e["sampleAt"] >= b.get("usage", {}).get("at", 0):
-                    updated = merge(b, e, info.get("turn", "passive"), sampled=e["sampleAt"])
+                    updated |= merge(b, e, info.get("turn", "passive"), sampled=e["sampleAt"])
             else:
-                updated = merge(b, e, info.get("turn", "passive"))
+                updated |= merge(b, e, info.get("turn", "passive"))
             rows = limits(e.get("limits"))
             current = self.providers.get(b["provider"], {})
             if rows and not (b["provider"] == "gravity" and current.get("quotaAt")
@@ -797,7 +887,7 @@ class Studio(Preferences, Workflow, Canvas):
             if self.private_mode:
                 return
             if self.member(ident)["provider"] == "gravity":
-                self.refresh_quota()
+                self.refresh_quota(automatic=True)
             receipt = self.message(ident, "user", text, passive=True)
             self.transfer("reply", ident, receipt["to"])
             self.record("chat", "原会话发来新消息", ident)
@@ -835,14 +925,17 @@ class Studio(Preferences, Workflow, Canvas):
         self.pending.clear()
 
 
-    def refresh_quota(self):
-        if not self.source_enabled("gravity"):
+    def refresh_quota(self, *, automatic=False):
+        """Account queries run off the critical path. Never poll an idle client."""
+        if self.closed or self.switching or not self.root or not self.source_enabled("gravity"):
             return
         epoch = self.provider_epoch["gravity"]
-        """Account query runs off the agent discovery / turn critical path."""
-        if self.closed or self.switching or not self.root:
-            return
         data = self.providers.setdefault("gravity", {})
+        # Task receipts still flow. On battery or under thermal pressure,
+        # reuse a valid, explicitly dated account sample until its own reset.
+        if (automatic and self.low_power and data.get("limitUntil", 0) > stamp()
+                and limits(data.get("limits")) and data.get("quotaAt")):
+            return
         try:
             read = getattr(self.module("gravity"), "refresh_usage", None)
         except Exception:
@@ -968,13 +1061,16 @@ class Studio(Preferences, Workflow, Canvas):
             recent = current.get("limitUntil", 0) > now and limits(current.get("limits"))
             if not wake and 0 <= elapsed < (10_000 if completed else 30_000):
                 continue
+            if (self.low_power and not wake and not completed and current.get("available")
+                    and recent and 0 <= elapsed < 300_000):
+                continue
             if wake or not current.get("available") or (not completed and elapsed >= 180_000):
                 self.checked[name] = now
                 self.launch(self.discover(name, automatic=True))
             elif completed or not recent:
                 self.checked[name] = now
                 if name == "gravity":
-                    self.refresh_quota()
+                    self.refresh_quota(automatic=not wake)
                 elif name == "cage":
                     self.refresh_cage_quota()
                 else:
@@ -994,7 +1090,7 @@ class Studio(Preferences, Workflow, Canvas):
         if not WINDOWS and provider in (None, "cage") and not automatic:
             self.desktop_status()
         if provider in (None, "gravity") and connection_gen is None:
-            self.refresh_quota()
+            self.refresh_quota(automatic=automatic)
         async def one(name):
             if gen != self.generation or not self.source_enabled(name):
                 return
@@ -1166,10 +1262,14 @@ class Studio(Preferences, Workflow, Canvas):
             await self.release_all()
             self.save()
             self.state = data
+            for name in tuple(self.state["reports"]):
+                if not self.source_enabled(name):
+                    self.state["reports"].pop(name, None)
             self.briefs = {}
             self.sync_books(self.bees)
             self.reset_canvas()
             self.runtime, self.providers, self.locks = {}, {}, {}
+            self.meter_costs.clear()
             self.sync_extras()
             self.checked.clear()
             for msg in self.state["messages"]:
@@ -1214,6 +1314,8 @@ class Studio(Preferences, Workflow, Canvas):
         self.save()
 
     async def command(self, action, params):
+        if action in ("ready", "updateForeground") and type(params.get("lowPower")) is bool:
+            self.low_power = params["lowPower"]
         if action == "updateForeground":
             self._update_foreground(params.get("active"))
             return
@@ -1225,6 +1327,18 @@ class Studio(Preferences, Workflow, Canvas):
             await self.set_sources(params.get("sources"))
             if initial and not self.needs_setup:
                 self.updates.set_foreground(self._update_active)
+            return
+        if action == "setAutoDownload":
+            self.updates.set_auto_download(params.get("enabled"))
+            return
+        if action == "downloadUpdate":
+            self.updates.download()
+            return
+        if action == "cancelDownload":
+            self.updates.packages.cancel()
+            return
+        if action == "revealDownload":
+            self.updates.download(lambda name: self.send(dict(type="showDownload", name=name)))
             return
         if action == "checkUpdate":
             self.updates.request(manual=True)
@@ -1358,6 +1472,7 @@ class Studio(Preferences, Workflow, Canvas):
             self.sync_books(self.bees)
             self.reset_canvas()
             self.runtime, self.locks = {}, {}
+            self.meter_costs.clear()
             self.state["trust"] = self.round_trips = False
             self.auto_budget = 0
             self.record("member", "已应用新的蜂群模板")
@@ -1383,11 +1498,14 @@ class Studio(Preferences, Workflow, Canvas):
                 self.gate.set()
                 self.record("status", "继续派工")
             self.pipeline["status"] = "running" if self.gate.is_set() else "paused"
+        elif action == "returnBatch":
+            await self.return_batch(params)
         elif action == "stop":
             await self.stop()
         elif action == "clear":
             self.no_work()
             self.changes.history.clear()
+            self.meter_costs.clear()
             self.state.update(messages=[], events=[], runs=[], children=[], reports={}, transfers=[])
             self.reset_canvas()
             for data in self.providers.values():

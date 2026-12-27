@@ -135,6 +135,8 @@
 .followScope small{display:block;margin-left:22px;font-size:11.5px}
 .supervisorBrief{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin:12px 0}
 .supervisorBrief :is(svg,b){color:var(--tone);flex:none}
+.proposalBrief:not([hidden]){display:grid;gap:3px;font-size:12px;line-height:1.5;color:var(--muted);margin:8px 0}
+.proposalBrief>b{font-weight:560;color:var(--ink)}
 .dispatchOptions{display:grid;gap:7px;margin-top:12px}
 .dispatchOption{display:flex;align-items:center;gap:16px}
 .dispatchOption>b{font-size:12.5px;font-weight:560}
@@ -149,7 +151,51 @@
 .intentChoice input:disabled{cursor:default}
 .intentChoice input:disabled+span{opacity:.58}
 #modalContent .intentHint{font-size:12px;line-height:1.5;min-height:19px;margin:8px 0;color:var(--muted)}
-#modalContent .supervisorBrief~.intentHint{min-height:36px}
+.modal:has(.routingSheet){width:min(520px,95vw)}
+.routingSheet{display:grid;gap:6px;border-top:1px solid var(--hair);padding-top:9px;overflow-wrap:anywhere}
+.routeChoice,.routeChoice label{display:flex;align-items:center;gap:7px;min-width:0}
+.routeChoice{font-size:12px;color:var(--muted)}
+.routeChoice label{font-size:12.5px;font-weight:560;color:var(--ink);cursor:pointer;flex:none}
+.routeChoice label:has(:disabled){color:var(--muted);cursor:default}
+.routeChoice svg{color:var(--tone);flex:none}
+.routeChoice input{margin:0}
+.routingSheet .dispatchOption{gap:10px}
+.routingSheet .intentChoice span{padding-inline:2px;font-variant-numeric:tabular-nums}
+.routingSheet .intentChoice input:checked:enabled+span{color:var(--tone)}
+#helperHint,.routingStatus{color:var(--muted);font-size:12px;line-height:1.5}
+#helperHint:empty{display:none}
+.dispatchLimit{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px}
+.dispatchLimit label{font-size:12.5px;font-weight:560}
+.dispatchLimit input{width:78px;padding:5px 8px;font-variant-numeric:tabular-nums}
+#callLimitHint,#callLimitStatus{font-size:12px;color:var(--muted);line-height:1.5}
+.dispatchLimit input[aria-invalid=true]{border-color:var(--red)}
+.dispatchLimit input[aria-invalid=true]~#callLimitStatus{color:var(--red)}
+.dispatchRecord{display:grid;gap:3px;margin:2px 0 8px;color:var(--muted);font-size:11.5px;line-height:1.5;font-variant-numeric:tabular-nums}
+#modalContent .dispatchRecord{margin:12px 0;font-size:12px}
+.dispatchRecord>div{display:flex;flex-wrap:wrap;gap:2px 12px}
+.dispatchRecord b{color:var(--ink);font-weight:560}
+.dispatchRecord .overLimit{color:var(--red);font-weight:550}
+.dispatchRecord p{font-size:11.5px;overflow-wrap:anywhere}
+.routingStatus{margin:4px 0 7px;overflow-wrap:anywhere}
+.routingRecord{
+ margin:12px 0;padding:10px 12px;background:var(--inset);border:1px solid var(--hair);border-radius:12px;
+ font-size:12px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere;
+}
+.routingRecord b{font-weight:580;color:var(--ink)}
+.routingRecord>b{display:block;font-size:13px}
+.routingRecord ul{list-style:none;margin:0;padding:0}
+.helperMember{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px;
+ padding-top:7px;margin-top:7px;border-top:1px solid var(--hair)}
+.helperMember>span:last-child{grid-column:1/-1}
+.routingRecord details{padding-bottom:0}
+@media(max-width:480px){
+ #modalContent:has(.routingSheet){padding-inline:13px}
+ .routingSheet .dispatchOption{display:grid;gap:4px}
+ .dispatchOptions .dispatchOption{gap:6px}
+ .dispatchOptions .intentChoice span{padding-inline:1px;font-size:12px}
+ .autoChoice{gap:6px;padding-inline:8px}
+ .routeChoice{flex-wrap:wrap;gap:3px 8px}
+}
 .dispatchOptions~.autoRoster:has(>.autoChoice:nth-child(6)){max-height:clamp(178px,34vh,340px);overflow-y:auto}
 #modalContent .intentHint.warning{color:var(--red)}
 @media(max-height:650px){
@@ -165,6 +211,38 @@
 .taskEvidence{display:grid;gap:3px;font-size:11.5px;line-height:1.5;margin:5px 0 7px 7px;color:var(--muted)}
 .taskEvidence:not(.full)>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskEvidence.full{font-size:12px;margin:13px 0;overflow-wrap:anywhere}
+.approvalFold>.foldTrigger>small{flex:none}
+.approvalFold:has(>.returnBatch){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.approvalFold>.threadInside{grid-column:1/-1;min-width:0}
+.approvalFold>.returnBatch{margin-right:6px}
+.returnBatch{font-size:12px;padding:5px 7px;color:var(--red);border-radius:7px}
+.returnBatch:enabled:hover{background:var(--pink)}
+@media(max-width:980px){
+ .approvalFold:has(>.returnBatch)>.foldTrigger>small{display:none}
+}
+.approvalTrail{font-size:12px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.approvalTrail.full{margin:16px 0;padding:12px 14px;background:var(--inset);border-radius:12px;font-size:13px}
+.approvalTrail b{font-weight:550;color:var(--ink)}
+.approvalTrail small{font-size:11px;font-variant-numeric:tabular-nums}
+.approvalHead,.approvalEdge>div{display:flex;align-items:baseline;gap:2px 9px;flex-wrap:wrap}
+.approvalHead{margin-bottom:8px;border-top:1px solid var(--line);padding-top:8px}
+.approvalTrail.full .approvalHead{border-top:none;padding-top:0;margin-bottom:12px}
+.approvalHead b{margin-right:auto}
+.approvalTrail ol{list-style:none;padding:0;margin:0}
+.approvalEdge{position:relative;padding:0 0 11px 15px}
+.approvalEdge.grouped{padding-bottom:5px}
+.approvalEdge:last-child{padding-bottom:4px}
+.approvalEdge:not(:last-child)::before{content:"";position:absolute;left:4px;top:10px;bottom:-5px;width:1px;background:var(--line)}
+.approvalEdge::after{content:"";position:absolute;top:6px;left:1px;border-radius:50%;background:currentColor;width:7px;height:7px}
+.approvalEdge.pending::after{background:var(--inset);box-shadow:inset 0 0 0 1px var(--muted)}
+.approvalEdge.reviewing{color:var(--tone)}
+.approvalEdge:is(.approved,.published){color:var(--link)}
+.approvalEdge:is(.blocked,.rejected){color:var(--red)}
+.approvalEdge b{margin-right:auto}
+.approvalEdge span,.approvalReason{color:var(--muted);white-space:pre-wrap}
+.approvalReason{padding-block:5px}
+.approvalFiles{display:grid;gap:2px;border-top:1px solid var(--line);margin:6px 0;padding-top:8px}
+.approvalFiles bdi{font:11.5px/1.5 ui-monospace,SFMono-Regular,monospace;color:var(--ink);white-space:pre-wrap}
 .runProgress .barMeter i{background:var(--gold)}
 .runGoal summary>.clip{display:inline-block;vertical-align:middle;width:calc(100% - 22px);font-size:14px;color:var(--ink)}
 .runStep .stepPreview{font-weight:450;font-size:12.5px;flex:1}

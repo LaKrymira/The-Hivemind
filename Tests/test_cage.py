@@ -236,7 +236,7 @@ class CageTest(LocalCageFixture, unittest.IsolatedAsyncioTestCase):
         step(55)
         step(9900, "subagent")
         stream.feed({"type": "result", "session_id": SESSION, "subtype": "success",
-                     "result": "ok", "is_error": False,
+                     "result": "ok", "is_error": False, "total_cost_usd": .125,
                      "usage": {"input_tokens": 1000, "output_tokens": 70},
                      "modelUsage": {
                          model: {"inputTokens": 2000, "cacheReadInputTokens": 700, "cacheCreationInputTokens": 100,
@@ -250,6 +250,10 @@ class CageTest(LocalCageFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["context"], 155)
         self.assertEqual(final["window"], 200000)
         self.assertEqual(final["cached"], 790)
+        self.assertEqual(final["cacheWrite"], 180)
+        self.assertEqual(final["costUSD"], .125)
+        self.assertEqual(final["costScope"], "session")
+        self.assertIs(final["mixedModels"], True)
         self.assertEqual(final["input"], 3010)
         self.assertEqual(final["output"], 270)
         self.assertEqual(final["total"], 3280)
@@ -261,14 +265,41 @@ class CageTest(LocalCageFixture, unittest.IsolatedAsyncioTestCase):
     async def test_usage_turn_fallback_without_fake_context(self):
         stream = cage._Stream(self.work, self.events.append)
         stream.feed({"type": "result", "session_id": SESSION, "subtype": "error_during_execution",
-                     "is_error": True, "usage": {"input_tokens": 17, "cache_read_input_tokens": 6,
+                     "is_error": True, "total_cost_usd": .25,
+                     "usage": {"input_tokens": 17, "cache_read_input_tokens": 6,
                      "cache_creation_input_tokens": 8, "output_tokens": 43}})
-        self.assertEqual(self.events, [{"type": "usage", "input": 31, "cached": 6,
+        self.assertEqual(self.events, [{"type": "usage", "input": 31, "cached": 6, "cacheWrite": 8,
+                                       "costUSD": .25, "costScope": "session",
                                        "output": 43, "total": 74, "scope": "turn"}])
         with self.assertRaises(cage.CageError):
             stream.answer(1)
         self.assertFalse(cage._rate_event({"rateLimitType": "five_hour", "utilization": 17}))
         self.assertFalse(cage._rate_event({"rateLimitType": "seven_day_opus", "utilization": .1}))
+
+    async def test_only_finite_nonnegative_result_estimate_is_public(self):
+        for cost in (False, True, -1, -.1, float("inf"), float("-inf"), float("nan"),
+                     "0.2", "NOT_PUBLIC", {}, None, 10**500):
+            with self.subTest(cost=cost):
+                events = []
+                stream = cage._Stream(self.work, events.append)
+                stream.feed(dict(type="result", session_id=SESSION, total_cost_usd=cost, costUSD=2,
+                                 account_balance="NOT_PUBLIC", usage=dict(input_tokens=4, output_tokens=1,
+                                 total_cost_usd=9, cache_creation_input_tokens=0)))
+                self.assertEqual(events, [dict(type="usage", input=4, output=1, total=5,
+                                               cacheWrite=0, scope="turn")])
+        for cost in (0, .0, 2, .000001):
+            events = []
+            stream = cage._Stream(self.work, events.append)
+            stream.feed(dict(type="result", session_id=SESSION, total_cost_usd=cost, balance=43))
+            self.assertEqual(events, [dict(type="usage", costUSD=cost, costScope="session")])
+
+    async def test_incomplete_cache_write_bucket_is_omitted_for_session(self):
+        stream = cage._Stream(self.work, self.events.append)
+        stream.feed(dict(type="result", session_id=SESSION, modelUsage={
+            "sonnet": dict(inputTokens=8, outputTokens=1, cacheCreationInputTokens=4, costUSD=.5),
+            "haiku": dict(inputTokens=2, outputTokens=1)}))
+        self.assertEqual(self.events, [dict(type="usage", scope="session", input=14,
+                                           output=2, total=16, mixedModels=True)])
 
     async def test_safe_frames_and_tree(self):
         stream = cage._Stream(self.work, self.events.append)

@@ -116,7 +116,11 @@ class History(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_loss_on_unverified_edits_or_failure_or_stopped(self):
         for why in ("unverified", "error", "stopped"):
-            run, wrap = await self.dispatch(edit=why=="unverified")
+            run, wrap = await self.dispatch()
+            if why == "unverified":
+                # Unverified legacy edits must be preserved, even if a final
+                # answer was recorded before versioned approval was introduced.
+                run.update(verification="unverified", intent="edit")
             if why == "error":
                 wrap.reject("断线")
             elif why == "stopped":

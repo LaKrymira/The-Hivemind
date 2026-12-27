@@ -87,7 +87,7 @@ try{
  state.preferences.privateMode=false;
  receive({...state,preferences:updated});dismiss();push();
  for(const p of ['codex','gravity','cage','dsh','local'])tap('[data-src-row="'+p+'"]');
- for(const text of ['Supervisor1','Bee1','Bee2','Reviewer1','Liaison1','Codex、Antigravity、Claude Cage','允许修改项目文件'])check(preview().includes(text),'team summary missing '+text);
+ for(const text of ['Supervisor1','Bee1','Bee2','Reviewer1','Liaison1','Codex、Antigravity、Claude Cage','提交文件提案'])check(preview().includes(text),'team summary missing '+text);
  check(messages.length===2&&!S.bees.length&&S.preferences.sources.length===0,'preview changed permissions or contacted a provider');
  tap('[data-src-row="local"]');check(!preview().includes('Bee2'),'extra worker not removed');
  const modal=q('#overlay .modal');

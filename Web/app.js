@@ -56,6 +56,13 @@ function receive(packet){
  case 'stream':updateStream(packet);return;
  case 'fatal':
    modal('fatal','无法打开工作间',`<p class="errorText">${h(packet.text)}</p>`);return;
+ case 'showProject':
+   if(ui.dialog)return toast('请先完成当前操作');
+   selectMember();
+   return;
+ case 'batchReturned':
+   if(packet.root===S.root)toast('已退回本批。可以补充要求后再派工。');
+   return;
  case 'showQuota':
    ui.hidePanel=false;ui.right='quota';render();$('meters').scrollTop=0;return;
  case 'notice':
@@ -84,7 +91,8 @@ function receive(packet){
     ui.childClosed.clear();
    }
    ui.hidePanel=false;board.spotlight=packet.id;
-   dismiss();switchDraft(supervised()?'flow':packet.id);ui.selected=packet.id;ui.right='chat';ui.autoChat=true;toast('已保存成员');return;
+   const router=$('role')?.value==='router'||find(packet.id)?.role==='router';
+   dismiss();switchDraft(supervised()||router?'flow':packet.id);ui.selected=packet.id;ui.right='chat';ui.autoChat=true;toast('已保存成员');return;
  case 'state':
    if(onWindows()){
     // A restored desktop snapshot must never offer pairing or attach a desktop session.
@@ -112,6 +120,7 @@ function receive(packet){
    if(S.approvals.length && S.approvals.some(a=>a.type==='join')&&ui.dialog==='links')dismiss();
    applyTheme();
    render();refreshModels();showTransfers();ui.seen=true;
+   if(ui.dialog==='event')refreshEventMeter();
    if(S.preferences?.needsSetup&&ui.dialog!=='fatal')openSources(true);
  }
 }
@@ -234,6 +243,7 @@ function alignEditor(){
  el.style.transformOrigin=`${clamp(ax-left,0,w)}px ${clamp(ay-y,0,hh)}px`;
 }
 function openBee(anchor={},parent=''){
+ if(parent&&find(parent)?.role==='router')return toast('Router 专职规划，请在 Worker 下增加子成员。');
  if(!S.root){dismiss();post('choose');return}
  if(S.busy||S.configuring){toast('任务结束后可以调整成员，运行中仍可拖动位置。');return}
  let {x,y,point}=anchor;
@@ -253,19 +263,22 @@ function editor(id='',parent='',p='',existing=false,anchor=null){
  chosenBee=b||{name:proposedName('worker'),autoName:true,parent,style:(S.bees.length+1)%6,role:'worker',provider:p||find(parent)?.provider||'codex',model:'',session:'',duty:'',enabled:true};
  if(!id&&!providerKeys().includes(chosenBee.provider))chosenBee.provider=providerKeys()[0]||'codex';
  const m=chosenBee, peer=m.provider==='peer';
+ const mayRoute=!peer&&!parent&&!existing&&!b?.attached&&!S.bees.some(x=>
+  x.id!==id&&(x.role==='router'||id&&x.parent===id));
  const eligible=S.bees.filter(x=>{
+   if(x.role==='router')return false;
    let owner=x;for(let i=0;owner&&i<8;i++){if(owner.id===id)return false;owner=find(owner.parent)}return true
  });
  let title=b?'成员设置':parent?'添加 Subagent':existing?'接入已有会话':'添加蜜蜂';
  modal('edit',title,`<div class="fields">
    <div class="profileForm"><div id="avatarPick"></div>${inp('beeName',m.name,'名称','留空按角色编号',26)}</div>
-   <div class="pair">${selectEl('role',Object.entries(roles).filter(([v])=>!peer||v!=='king').map(([v,n])=>opt(v,n,m.role)).join(''),'角色',b?.role==='king')}
-   ${selectEl('parent',opt('','独立成员',m.parent)+eligible.map(x=>opt(x.id,x.name,m.parent)).join(''),'上级成员')}</div>
+   <div class="pair">${selectEl('role',Object.entries(roles).filter(([v])=>v==='router'?mayRoute:(!peer||v!=='king')).map(([v,n])=>opt(v,n,m.role)).join(''),'角色',b?.role==='king')}
+   ${selectEl('parent',opt('',m.role==='king'?'Supervisor · 终审':'默认由 Supervisor 审批',m.parent)+eligible.map(x=>opt(x.id,x.name,m.parent)).join(''),'上级成员')}</div>
    <div class="pair sourcePair">${selectEl('provider',Object.entries(aliases).filter(([v])=>peer?v==='peer':providerKeys().includes(v)||v===m.provider).map(([v,n])=>opt(v,n,m.provider)).join(''),'运行端',peer)}<div id="sessionField"></div></div>
    <div id="sourceControls"></div>
    ${anchor?'<details class="extraDuty"><summary>分工说明</summary>':''}
    <label>${anchor?'':'分工说明'}<textarea id="duty" rows="2" maxlength="1000" placeholder="例如，检查数据一致性和边界条件">${h(m.duty)}</textarea></label>${anchor?'</details>':''}
-   <div class="options">${checkEl('enabled',m.enabled,'参与流水线')+checkEl('write',m.write,'允许修改项目文件')}</div>
+   <div class="options">${checkEl('enabled',m.enabled,'参与流水线')+checkEl('write',m.write,'允许提交文件改动')}</div>
    <div id="scopeWarning" class="fine"></div>
  </div>`,cancelBtn()+okBtn('save',b?'保存':'添加'));
  ui.autoName=!!m.autoName;ui.style=m.style;sourceForm(existing);roleForm();$('beeName').focus();
@@ -284,13 +297,23 @@ function editor(id='',parent='',p='',existing=false,anchor=null){
 }
 function roleForm(){
  const role=$('role').value,p=$('provider').value;
- $('parent').disabled=role==='king'; $('enabled').disabled=role==='king';
- if(role==='king'){$('enabled').checked=true;$('parent').value=''}
+ const router=role==='router';
+ $('parent').disabled=role==='king'||router; $('enabled').disabled=role==='king';
+ if(role==='king')$('enabled').checked=true;
+ if($('parent').disabled)$('parent').value='';
+ if($('session')){
+  if(router&&$('session').value&&!privateCodex()){
+    $('session').value='';refreshModels(true);
+  }
+  $('session').disabled=router||textSource(p)||onWindows()&&!privateCodex();
+ }
+ if(router&&$('joinCodex')){$('joinCodex').checked=false;$('joinCodex').disabled=true}
+ else if($('joinCodex'))$('joinCodex').disabled=false;
  $('write').disabled=role!=='worker'||p==='peer'||textSource(p);
  if($('write').disabled)$('write').checked=false;
- $('scopeWarning').textContent=(role==='king'&&chosenBee.role!=='king'?'原 Supervisor 将改为只读 Worker。':'')+
- (textSource(p)?'可以主控、分析或交付文字，文件操作请分配给有工具的组员。':p==='peer'?'权限由原客户端管理。':!onWindows()&&(p==='gravity'||$('session')?.value&&(!privateCodex()||$('joinCodex')?.checked))?'接入原会话时沿用原客户端权限，只读要求会随分工发送。':
- role==='worker'?(onWindows()?'默认只读。':'专属会话默认只读。')+'允许修改后，Worker 可在共享工作区写入。':'当前角色默认只读。');
+ $('scopeWarning').textContent=router?'Router 在自动派工时选人、拆解任务并分配助手名额。由 Supervisor 终审和交付。':(role==='king'&&chosenBee.role!=='king'?'原 Supervisor 将改为只读 Worker。':'')+
+ (textSource(p)?'可以主控、分析或交付文字，文件操作请分配给有工具的组员。':p==='peer'?'权限由原客户端管理。':!onWindows()&&(p==='gravity'||$('session')?.value&&(!privateCodex()||$('joinCodex')?.checked))?p==='gravity'&&!$('session')?.value?'修改任务只用受限的 Antigravity CLI，终审后由工作台写入。':'原会话沿用客户端权限，不参加受控写入。':
+ role==='worker'?'默认只读。开启后可提案，逐级批准并由 Supervisor 终审后工作台才写入项目。':'当前角色只读。');
  $('avatarPick').innerHTML=btn('style',bee(role==='king'?-1:ui.style),'','avatarBtn','更换蜜蜂配饰');
 }
 function saveBee(){
@@ -314,14 +337,14 @@ function saveBee(){
 }
 function beeMenu(t,id){
  const b=find(id);if(!b)return;
- const subscribed=!onWindows()&&b.session&&['codex','gravity'].includes(b.provider);
+ const subscribed=b.role!=='router'&&!onWindows()&&b.session&&['codex','gravity'].includes(b.provider);
  const available=subscribed&&(S.providers[b.provider]?.sessions||[]).find(s=>s.id===b.session);
  pop(t,`<div class="popTitle">${h(b.name)}</div>`+
- (!supervised()||b.role==='king'?btn('select',ico('chat')+(supervised()?'向主管提问':'单独沟通'),id):'')+btn('details',ico('info')+'查看详情',id)+
+ (b.role!=='router'&&(!supervised()||b.role==='king')?btn('select',ico('chat')+(supervised()?'向主管提问':'单独沟通'),id):'')+btn('details',ico('info')+'查看详情',id)+
  btn('openBook',ico('book')+'岗位说明',id)+
  (b.role==='king'?btn('openBook',ico('layers')+'模型分工指南','models'):'')+
  btn('edit',ico('sliders')+'编辑成员',id,'','',S.busy)+
- btn('sub',ico('branch')+'添加 Subagent',id,'','',S.busy)+
+ (b.role==='router'?'':btn('sub',ico('branch')+'添加 Subagent',id,'','',S.busy))+
  (subscribed?btn('observe',ico('broadcast')+(b.observing?'取消观察':'订阅公开动态'),id,'','',b.status==='running'):'')+
  (available&&available.mode!=='仅观察'?btn('requests',ico('send')+(b.requests?'停止接收原会话提问':'接收原会话提问'),id,'','',b.status==='running'):'')+
  (b.replies?btn('resumeMail',ico('inbox')+'回传回复 · '+b.replies,id,'','',!!b.returning):'')+
@@ -336,22 +359,39 @@ function team(){
  <div class="linkButtons">${btn('add',ico('plus',14)+'添加蜜蜂','','mini')+btn('preset','按已选来源组队','mixed','mini')+(providerKeys().includes('codex')?btn('preset','纯 Codex 模板','codex','mini'):'')}</div></div>
  <div class="linkRow"><div class="line"><b>成员自主转发</b>${btn('trust',S.trust?'关闭 · 余 '+S.remaining+' 次':'允许 6 次','','mini')}</div>
  <p>默认每次相互提问都需确认。开启后组内提问和回传共享 6 次模型调用，换工作间、换模板或重开应用后失效。${onWindows()?'':'插件和原会话主动发起的提问仍需确认。'}</p></div>
- <div class="linkRow"><div class="line"><b>自动派工</b>${btn('showSkill',ico('book',14)+'主管技能','','mini')}${btn('openBook',ico('layers',14)+'模型分工指南','models','mini','',!S.root)}</div><p>${supervised()?'由主管负责对接，组员执行、验证、起草，主管汇总。':'选择 Supervisor 或 Worker 负责。简单咨询可以直接回答。'}每次最多安排 16 个步骤。点击成员旁的书本编辑岗位说明。下一次任务开始时，负责人会参考指南，成员会收到各自的职责。</p></div>
- <div class="linkRow"><b>整条流水线</b><p>Supervisor 规划，Worker 按分工并行处理，之后 Reviewer 验收，${supervised()?'Liaison 起草，Supervisor 验收并向你交付。':'Liaison 在本窗口交付。'}为防止写入冲突，获准修改的 Worker 依次运行。Subagent 的成果回传给上级。</p>
+ <div class="linkRow"><div class="line"><b>自动派工</b>${btn('showSkill',ico('book',14)+'主管技能','','mini')}${btn('openBook',ico('layers',14)+'模型分工指南','models','mini','',!S.root)}</div><p>${supervised()?'由主管负责对接，组员执行、验证、起草，主管汇总。':'选择 Supervisor 或 Worker 负责。简单咨询可以直接回答。'}每轮最多 16 步。可添加一位 Router，授权它安排临时助手。未选 Router 时由主管分工。点击成员旁的书本编辑岗位说明。下一次任务开始时，负责人会参考指南，成员会收到各自的职责。</p></div>
+ <div class="linkRow"><b>整条流水线</b><p>Supervisor 规划，Worker 按分工并行处理，之后 Reviewer 验收，${supervised()?'Liaison 起草，Supervisor 验收并向你交付。':'Liaison 在本窗口交付。'}改动只在内存中暂存，逐级核验。Supervisor 终审通过后由工作台写入。审批失败不会自动重试。</p>
  <p>模型可以在最终回复中单独写一行 <code>[[to:Reviewer1]] 问题</code>，按名称或成员 ID 提问。${supervised()?'组员只能在组内传递消息。':'<code>[[to:user]] 消息</code> 会发给你。'}${onWindows()?'':'原会话需在成员菜单开启“接收原会话提问”。'}</p></div>`,
  btn('historyPreview','精简内部记录','','soft','',S.busy||!S.root)+btn('clear','清除面板记录','','warning')+'<div class="spacer"></div>'+okBtn('dismiss','完成'));
+}
+function helperCapability(b){
+ const description={
+   codex:'Codex 有原生子代理。受管临时任务关闭原生创建，已有会话可观察公开进度。',
+   cage:'Cage 内的 Claude 支持原生委派。受管调用不启用 Agent 工具。',
+   gravity:'Antigravity 支持原生子代理。只读 CLI 不开放原生委派，原窗口是否创建以客户端回执为准。',
+   local:'当前本地兼容接口仅提供对话，未声明原生子代理能力。',
+   dsh:'dsh 提供子代理工具。本应用以无工具模式调用。',
+   peer:'外部成员由原客户端控制，工作台不能代为创建子代理。'
+ };
+ const why=b.role==='router'?'负责选择成员和分配临时助手名额。':
+  b.role==='king'?'未选 Router 时可兼任分工，保留终审权。':
+  b.role!=='worker'?'只有 Worker 的分工可以申请临时助手。':
+  b.provider==='peer'||b.attached?'原会话和外部成员不参加隔离派工。':
+  b.autoIssue||!b.enabled||b.sourceDisabled?'当前不可派工。请先启用成员并检查连接。':
+  '可申请工作台助手。自动派工时分配名额后，以同一模型只读执行，由你选定的父成员核验。';
+ return `<div class="linkRow"><b>子智能体</b><p>${h(why)}</p><p class="fine">${h(description[b.provider]||'尚无原生能力资料。')}</p></div>`;
 }
 function details(b){
  const kids=branchRows(b).slice(1);
  modal('detail',b.name,`<div class="line">${roleTag(b)}${status(b)}</div>
- <p>${h(b.duty||'按角色分工')} · ${b.write?'允许修改':'只读分工'}</p>
+ <p>${h(b.duty||'按角色分工')} · ${b.write?'可提交改动':'只读分工'}</p>
  <p class="fine">已选模型　${h(labelOf(b))}</p>
  <div class="line"><code>${h(b.id)}</code>${btn('copyID','复制成员 ID',b.id,'mini')}</div>
  ${b.session?`<p class="fine">会话 ${h(b.session)}</p>`:''}
  <p class="fine">${b.parent?'上级 · '+h(title(b.parent))+'　':''}最近用时 ${duration(b)} · ${kids.length} 个 Subagent</p>
- ${kids.map(e=>`<div class="simpleMember" style="padding-left:${e.depth*8}px">${ico('branch',15)}${h(e.b.name)} <small>${e.native?'原生':'自建'}</small>${status(e.b)}</div>`).join('')}
- <div id="detailUsage" data-member="${h(b.id)}">${usageRow(b)}</div><p class="break">${h(b.summary)}</p>`,
- btn('openBook',ico('book',14)+'岗位说明',b.id,'soft')+btn('sub','添加 Subagent',b.id,'soft','',S.busy)+btn('edit','成员设置',b.id,'primary','',S.busy));
+ ${kids.map(e=>`<div class="simpleMember" style="padding-left:${e.depth*8}px">${ico('branch',15)}${h(e.b.name)} <small>${e.native?(e.b.managed?'工作台':'原生'):'自建'}</small>${status(e.b)}</div>`).join('')}
+ ${helperCapability(b)}<div id="detailUsage" data-member="${h(b.id)}">${usageRow(b)}</div><p class="break">${h(b.summary)}</p>`,
+ btn('openBook',ico('book',14)+'岗位说明',b.id,'soft')+(b.role==='router'?'':btn('sub','添加 Subagent',b.id,'soft','',S.busy))+btn('edit','成员设置',b.id,'primary','',S.busy));
 }
 function send(){
  const text=$('prompt').value.trim(),target=ui.target,address=drafts.address();
@@ -396,7 +436,7 @@ function restoreFailed(id){
  box.value=m.text;sendState();box.focus();toast('已放回草稿，请确认后再发送');
 }
 function selectMember(id=''){
- ui.hidePanel=false;switchDraft(supervised()&&id!==supervisor()?.id?'flow':id||'flow');ui.selected=id;ui.autoChat=true;ui.right='chat';ui.unread=0;render();
+ ui.hidePanel=false;switchDraft(find(id)?.role==='router'||supervised()&&id!==supervisor()?.id?'flow':id||'flow');ui.selected=id;ui.autoChat=true;ui.right='chat';ui.unread=0;render();
 }
 function runInfo(id){
  const r=S.runs.find(x=>x.id===id);
@@ -405,7 +445,7 @@ function runInfo(id){
  const answers=S.messages.filter(m=>m.run===id&&(!r.compacted||m.to==='user'&&m.text?.trim()));
  const active=new Set([...$('modalContent').querySelectorAll('details[open]')].map(el=>el.dataset.key));
  const view=$('modalContent'),top=view.scrollTop;
- const outline=r.mode==='auto'?stepOutline(r,answers,active):participants.map(([key,p])=>{
+ const outline=r.approval?'':r.mode==='auto'?stepOutline(r,answers,active):participants.map(([key,p])=>{
    const reply=answers.find(m=>m.from===key)?.text;
    const meta=[aliases[p.provider],r.participants[p.parent]?.name&&'上级 '+r.participants[p.parent].name].filter(Boolean);
    const content=(p.assignment?`<pre class="assignment">${h(p.assignment)}</pre>`:'')+stepProof(r,p,key)+stepReply(r,key,p,reply);
@@ -420,20 +460,49 @@ function runInfo(id){
  const text=r.text||'',goal=messageMarkdown(text);
  const objective=text.length>280||text.split('\n',5).length>4?
   `<details class="runGoal" data-key="goal" ${active.has('goal')?'open':''}><summary><span class="clip">${h(taskTitle(r))}</span></summary>${goal}</details>`:goal;
- const calls=r.total?' · '+h(r.done||0)+'/'+h(r.total)+' 轮调用':'';
+ const calls=!r.budget&&r.total?' · '+h(r.done||0)+'/'+h(r.total)+' 轮调用':'';
  const progress=liveRun(r)&&r.total?`<div class="runProgress">${meter(100*r.done/r.total)}</div>`:'';
- const outcome=unverifiedEdit(r)?`<span class="state waiting">${dot('waiting')}已回复 · 文件改动待核实</span>`:status(r);
+ const outcome=r.approval?approvalOutcome(r):unverifiedEdit(r)?`<span class="state waiting">${dot('waiting')}已回复 · 文件改动待核实</span>`:status(r);
  dom('modalContent',`${turns}<div class="line">${outcome}<span>${r.end||liveRun(r)?duration(r):'—'}${calls}</span></div>
  ${objective}${progress}${compactNotice(r)}${taskEvidence(r,true,active)}
  ${outline?`<div class="runSteps">${outline}</div>`:''}
- ${r.changes?.length?`<details data-key="files" ${active.has('files')?'open':''}><summary>期间观察到的文件变更 · ${r.changes.length}</summary>
+ ${!r.approval&&r.changes?.length?`<details data-key="files" ${active.has('files')?'open':''}><summary>期间观察到的文件变更 · ${r.changes.length}</summary>
    <p class="fine">包含同时发生的手动修改，最多保留最近 80 项。</p><pre>${h(r.changes.join('\n'))}</pre></details>`:''}
- <h3>${r.blocker?'阻塞说明':r.status==='done'?'交付结果':'任务状态'}</h3>
- ${messageMarkdown(answers.filter(m=>m.stage==='final').map(m=>m.text).join('\n\n')||r.summary||stages[r.stage]||'处理中…')}
- ${participants.length||r.compacted?'':answers.map(m=>`<details data-key="${h(m.id)}"><summary>${h(m.name)} · ${at(m.at)}</summary>${messageMarkdown(m.text)}</details>`).join('')}`);
+ <h3>${r.approval&&approvalState(r).state!=='done'?'审批状态':r.blocker?'阻塞说明':r.status==='done'?'交付结果':'任务状态'}</h3>
+ ${messageMarkdown(r.approval?approvalDelivery(r,answers):answers.filter(m=>m.stage==='final').map(m=>m.text).join('\n\n')||r.summary||stages[r.stage]||'处理中…')}
+ ${r.approval||participants.length||r.compacted?'':answers.map(m=>`<details data-key="${h(m.id)}"><summary>${h(m.name)} · ${at(m.at)}</summary>${messageMarkdown(m.text)}</details>`).join('')}`);
  view.scrollTop=top;
 }
+function refreshEventMeter(){
+ const box=$('eventMeter'),event=S.events.find(e=>e.id===box?.dataset.event);
+ if(!box)return;
+ if(!event)return dom('eventMeter','<p class="fine">这条动态已移出最近记录，用量不再更新。</p>');
+ const m=event.meter,info=activityMeasure(m);
+ if(!m)return dom('eventMeter',`<p class="fine">${info.hint}没有可归属到这条动态的 Token 和费用数据。</p>`);
+ const running=m.status==='running';
+ const status={running:'进行中',done:'已结束',error:'异常',stopped:'已停止'}[m.status]||'未提供';
+ const fact=(title,text)=>`<div><dt>${title}</dt><dd>${h(text)}</dd></div>`;
+ const parts=[['输入',m.input],['其中缓存读取',m.cached]];
+ if(activityCount(m.cacheWrite))parts.push(['其中缓存写入',m.cacheWrite]);
+ parts.push(['输出',m.output]);
+ const counts=parts.map(([k,n])=>fact(k,activityCount(n)?num(n):'未提供')).join('');
+ const price=info.amount||info.price;
+ const basis={reported:'上游报告的参考费用',estimate:'按参考单价估算',custom:'按自订单价估算'}[m.basis]||'参考费用';
+ const source=[aliases[m.provider]||m.provider,m.model].filter(Boolean).join(' · ');
+ const reason=info.amount?basis+'，实际扣款以服务商账单为准。':running?'等待本轮回执，暂时无法确定费用。':'缺少费用回执或适用单价，费用未知。';
+ const role=info.owner?'汇总时，本轮只计入这条记录。':'同轮动态共用这份用量，请不要累加。';
+ const top=$('modalContent').scrollTop;
+ dom('eventMeter',`<section class="eventReceipt">
+  <div class="line"><b>${info.label}</b><span>${h(status)}</span></div>
+  <div class="eventSource">${h(source)}</div>
+  <dl>${fact(m.partial?'已知 Token':'本轮 Token',info.total||(running?'待回传':'未提供'))}${fact('参考费用',price)}${counts}
+   ${m.rateDate?fact('单价日期',m.rateDate):''}${m.turn?fact('调用编号',m.turn):''}</dl>
+  <p>${role}${h(reason)}${info.range?m.note?'估算区间的依据见下方说明。':'金额为估算区间。':''}</p>
+  ${m.note?`<p>${h(m.note)}</p>`:''}</section>`);
+ $('modalContent').scrollTop=top;
+}
 const taskActions={
+ returnBatch:(t,id)=>confirmBatchReturn(t,id),
  showUpdates,
  openBook:(_,id)=>openBook(id),editBook:editBook,saveBook:saveBook,
  cancelBook:cancelBook,revealBook:()=>post('revealBook',{id:currentBook.id}),
@@ -470,7 +539,7 @@ const taskActions={
  style:()=>{ui.style=(ui.style+1)%6;roleForm()},
  opusVersion:chooseOpus,bindCodex:(_,id)=>openCodexBinding(id),restoreFailed:(_,id)=>restoreFailed(id),
  save:saveBee,edit:(t,id)=>editor(id),sub:(t,id)=>openBee({},id),details:(t,id)=>details(find(id)),
- remove:(t,id)=>confirmDo('移除'+title(id)+'？',onWindows()?'<p>Subagent 会成为独立成员，项目文件会保留。</p>':'<p>Subagent 会成为独立成员。不会删除原客户端会话或项目文件。外部成员的配对会立即失效。</p>',()=>post('remove',{id}),'移除',true),
+ remove:(t,id)=>confirmDo('移除'+title(id)+'？',onWindows()?'<p>其下级将改由 Supervisor 直接审批，项目文件会保留。</p>':'<p>其下级将改由 Supervisor 直接审批。原客户端会话和项目文件都会保留。外部成员的配对会立即失效。</p>',()=>post('remove',{id}),'移除',true),
  observe:(t,id)=>post('observe',{id,on:!find(id).observing}),
  requests:(t,id)=>find(id).requests?post('observe',{id,on:true,requests:false}):confirmDo('接收原会话的提问？',
   `<p>将订阅 ${h(title(id))} 的公开动态。此后，原会话的最终回复中，独占一行的 <code>[[to:Bee1]] 问题</code> 可向本组提问。每次转发由你确认，关闭订阅或切换项目后失效。</p>`,
@@ -492,13 +561,19 @@ const taskActions={
  resetZoom:()=>{ui.fit=false;ui.scale=1;ui.x=ui.y=0;positionGraph()},
  fit:()=>{ui.x=ui.y=0;ui.fit=true;positionGraph()},
  foldChild:(t,id)=>{ui.childClosed.has(id)?ui.childClosed.delete(id):ui.childClosed.add(id);graph()},
- child:(t,i)=>{let c=S.children[i];if(!c)return;modal('child',c.name,`<div class="line">${chip('Native Subagent')}${status(c)}</div>
- <p>来自 ${h(title(c.owner))} · ${at(c.at,true)}</p>${c.sourceName?`<p class="fine">原会话名称 · ${h(c.sourceName)}</p>`:''}<pre>${h(c.text||'等待更多公开进度')}</pre><p class="fine">由原客户端创建。请在上级成员中追加消息。</p>`)},
+ child:(t,i)=>{let c=S.children[i];if(!c)return;modal('child',c.name,`<div class="line">${chip(c.managed?'工作台子智能体':'Native Subagent')}${status(c)}</div>
+ <p>来自 ${h(title(c.owner))} · ${at(c.at,true)}</p>${c.sourceName?`<p class="fine">原会话名称 · ${h(c.sourceName)}</p>`:''}<pre>${h(c.text||'等待更多公开进度')}</pre><p class="fine">${c.managed?h([c.requestedBy==='worker'?'Worker 自主申请':'Router 分配',aliases[c.provider],c.model,c.usage?.total!=null?num(c.usage.total)+' Token':'','只读执行，随任务释放'].filter(Boolean).join(' · ')):'由原客户端报告。请在上级成员中追加消息。'}</p>`)},
  feed:(t,v)=>{ui.feed=v;ui.folded=false;headerFeed();$('rows').scrollTop=0},
  fold:()=>{ui.folded=!ui.folded;headerFeed()},
  preview:(t,i)=>post('preview',{path:S.files[i].path}),
- event:(t,id)=>{let e=S.events.find(q=>q.id===id); if(!e)return;modal('event',e.text,
- `<p class="fine">${h(e.bee?title(e.bee):'工作间')} · ${at(e.at,true)}</p><pre>${h(e.detail||e.text)}</pre>`)},
+ event:(t,id)=>{const e=S.events.find(q=>q.id===id);if(!e)return;
+  const long=e.text.length>42||e.text.includes('\n');
+  const by=[activityAuthor(e),e.actorName&&e.owner?'上级 '+title(e.owner):'',at(e.at,true)].filter(Boolean).join(' · ');
+  modal('event',long?'动态详情':e.text,`<p class="fine">${h(by)}</p>
+   <div id="eventMeter" data-event="${h(id)}" aria-live="polite"></div>
+   ${long?`<pre>${h(e.text)}</pre>`:''}${e.detail?`<pre>${h(e.detail)}</pre>`:''}`,
+   e.meter?btn('preferences','自定义单价','rates','soft','在个性化设置中调整自定义单价'):'');
+  refreshEventMeter()},
  run:(t,id)=>{
   if(!S.runs.some(x=>x.id===id))return;
   ui.run=id;modal('run','任务详情','',btn('retry','填入原目标',id,'soft')+

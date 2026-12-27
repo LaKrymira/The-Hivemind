@@ -76,7 +76,10 @@ private extension AppDelegate {
                 try await js("Read, edit and persist role Markdown and model guide", "await nativeCheck.handbook();")
                 try await js("Single room, selective dispatch, temporary helpers and nested results", "await nativeCheck.automatic();")
                 try await js("Follow-up with one retained context and no extra agent dispatch", "await nativeCheck.follow();")
-                try await js("Worker writes a real isolated file, reports context, returns to sleep and retains attribution", "await nativeCheck.editGoal();")
+                try await js("Worker proposes an isolated file, the host publishes it only after review and final approval", "await nativeCheck.editGoal();")
+                guard try String(contentsOf:second.appendingPathComponent("worker-proof.txt"), encoding:.utf8) == "native worker" else {
+                    fail("host did not apply approved content")
+                }
                 try "ignore".write(to: first.appendingPathComponent("old.txt"), atomically: false, encoding: .utf8)
                 try "new".write(to: second.appendingPathComponent("current.txt"), atomically: false, encoding: .utf8)
                 try await js("Watcher isolation, recent directory and persistence", "await nativeCheck.restore();")

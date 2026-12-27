@@ -97,7 +97,8 @@ assertMotion(!flights.active.size,'stale animation after uncover');
 next.transfers.push(entry('economy'));update();
 const economy=flights.active.get('economy');
 assertMotion(html.classList.contains('lowPower')&&flights.still&&!flights.frame&&economy.expiry&&
-             economy.el.textContent.includes('example.txt')&&economy.el.style.opacity==='1','missing economy cue');
+             economy.event.path==='example.txt'&&economy.el.querySelector('svg')&&!economy.el.textContent.trim()&&
+             economy.el.style.opacity==='1','missing economy cue');
 const endlessCount=()=>document.getAnimations().filter(a=>a.effect.getTiming().iterations===Infinity).length;
 assertMotion(!endlessCount(),'continuous animation in low power mode');
 window.setMotionEnvironment({active:true,lowPower:false});

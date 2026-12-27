@@ -186,7 +186,7 @@ class SuccessTests(DshTestBase):
         self.assertEqual(usage[0], {"type": "usage", "scope": "turn", "model": "deepseek-flash",
                                     "input": 135, "output": 20, "total": 200, "cached": 30})
         self.assertEqual(usage[1], {"type": "usage", "scope": "turn", "model": "deepseek-flash",
-                                    "input": 145, "output": 25, "total": 215, "cached": 30})
+                                    "input": 145, "output": 25, "total": 215})
         for e in usage:
             self.assertNotIn("context", e)
             self.assertNotIn("window", e)

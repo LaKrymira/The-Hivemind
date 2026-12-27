@@ -23,7 +23,8 @@ class MacPackage(unittest.TestCase):
         engine = ROOT / "Engine"
         expected = {p.relative_to(engine) for pattern in ("*.py", "Handbook/*.md", "adapters/*.py")
                     for p in engine.glob(pattern)}
-        expected.discard(Path("adapters/gravity_windows.py"))
+        self.assertIn(Path("adapters/gravity_readonly.py"), expected)
+        self.assertIn(Path("adapters/gravity_windows.py"), expected)
         expected.update(map(Path, ("Handbook/hivemind-supervisor/SKILL.md",
                                    "CagePlugin/plugin.json", "CagePlugin/server.py")))
         staged = self.resources / "Engine"

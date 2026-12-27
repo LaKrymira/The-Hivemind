@@ -53,6 +53,19 @@ def run_engine(entry, mode):
     """Child only. Keep the bundled parser and version logic, constrain its transport."""
     log = Path.cwd() / "requests"
     permit = threading.local()
+    # The current desktop engine may use a credential-free loopback CONNECT
+    # tunnel. Validate it independently against the OS setting. Older engines
+    # and machines without this setting still have to use direct TLS.
+    forwarder = None
+    if sys.platform in ("darwin", "win32") and not any(k.lower().endswith("_proxy") for k in os.environ):
+        from urllib.parse import urlsplit
+        from urllib.request import getproxies, proxy_bypass
+        parsed = urlsplit(getproxies().get("https", ""))
+        if (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+                and parsed.port and parsed.username is None and parsed.password is None
+                and parsed.path in ("", "/") and not parsed.query and not parsed.fragment
+                and not proxy_bypass("api.github.com")):
+            forwarder = parsed.hostname, parsed.port
 
     def audit(event, args):
         if event in ("subprocess.Popen", "os.system", "socket.bind", "socket.sendto") or (
@@ -68,8 +81,12 @@ def run_engine(entry, mode):
         # No tokens, cookies, custom hosts, redirects, request bodies or extra requests.
         expected = {"Accept": "application/vnd.github+json", "Connection": "close",
                     "User-Agent": "The-Hivemind-Update-Check", "X-GitHub-Api-Version": "2026-03-10"}
-        allowed = (mode != "blocked" and not log.exists() and not self._tunnel_host and self.host == "api.github.com"
-                   and self.port == 443 and method == "GET" and url == ENDPOINT and body is None
+        direct = not self._tunnel_host and (self.host, self.port) == ("api.github.com", 443)
+        via_os = ((self.host, self.port) == forwarder and self._tunnel_host == "api.github.com"
+                  and self._tunnel_port == 443 and
+                  self._tunnel_headers in ({}, {"Host": "api.github.com:443"}))
+        allowed = (mode != "blocked" and not log.exists() and (direct or via_os)
+                   and method == "GET" and url == ENDPOINT and body is None
                    and headers == expected and not encode_chunked and self._context.check_hostname
                    and self._context.verify_mode == ssl.CERT_REQUIRED)
         with log.open("a", encoding="ascii") as stream:

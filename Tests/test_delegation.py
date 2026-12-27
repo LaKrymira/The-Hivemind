@@ -36,7 +36,7 @@ class Plans(unittest.TestCase):
         before = deepcopy(self.rows)
         roster = self.prompt_roster(self.king)
         self.assertEqual(set(roster), {self.worker["id"], self.reviewer["id"], self.child["id"]})
-        self.assertEqual(roster[self.worker["id"]]["access"], "项目内可写")
+        self.assertEqual(roster[self.worker["id"]]["access"], "可提交文件提案")
         self.assertEqual(roster[self.worker["id"]]["duty"], "开发 与测试")
         self.assertEqual(roster[self.reviewer["id"]]["access"], "只读")
         self.assertEqual(roster[self.child["id"]]["access"], "只读")
@@ -50,7 +50,7 @@ class Plans(unittest.TestCase):
             before = deepcopy(self.rows)
             roster = self.prompt_roster(self.worker)
             self.assertTrue(roster[self.worker["id"]]["leader"])
-            self.assertEqual(roster[self.worker["id"]]["access"], "项目内可写" if write else "只读")
+            self.assertEqual(roster[self.worker["id"]]["access"], "可提交文件提案" if write else "只读")
             self.assertEqual(self.parse([self.t1], self.worker)["tasks"], [self.t1])
             with self.assertRaises(ValueError):
                 self.parse([self.t1 | dict(write=True)], self.worker)
@@ -108,8 +108,11 @@ class Plans(unittest.TestCase):
         self.child.update(write=True, provider="cage")
         rows = self.prompt_roster(self.king)
         self.assertIn("无命令行工具", rows[self.child["id"]]["tools"])
-        self.assertIn("编辑", rows[self.child["id"]]["tools"])
-        self.assertIn("原客户端", rows[self.liaison["id"]]["tools"])
+        self.assertNotIn("编辑", rows[self.child["id"]]["tools"])
+        self.assertEqual("可提交文件提案", rows[self.child["id"]]["access"])
+        self.assertIn("只读 CLI", rows[self.liaison["id"]]["tools"])
+        self.liaison["attached"] = True
+        self.assertIn("原客户端", self.prompt_roster(self.king)[self.liaison["id"]]["tools"])
         prompt = planning_prompt("仅讨论如何修改文件", self.king, self.rows, profiles={
             self.worker["id"]: dict(access="项目内可写", role="Supervisor", tools="private-data")})
         self.assertNotIn("private-data", prompt)

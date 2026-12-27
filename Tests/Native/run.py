@@ -35,8 +35,25 @@ def compile_test(stage, bundle_id):
     # controller. Test the native version, cache and UI without external I/O.
     with (engine / 'updates.py').open('a', encoding='utf8') as fixture:
         fixture.write("""
+import hashlib
+import io
+import packages
+import zipfile
+def fixture_archive():
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("The Hivemind.app/Contents/Info.plist", "local verification only")
+    return stream.getvalue()
+
+_fixture = fixture_archive()
+def _offline_package(item, cancel):
+    yield _fixture
+packages._chunks = _offline_package
+
 async def read_github(etag):
-    return ("9.8.8" if etag else "9.8.7"), '"native-fixture"'
+    version = "9.8.8" if etag else "9.8.7"
+    return version, '"native-fixture"', dict(name=f"The-Hivemind-{version}-macos-arm64.zip",
+        size=len(_fixture), sha256=hashlib.sha256(_fixture).hexdigest())
 """)
     shutil.copytree(ROOT / 'Engine' / 'Handbook', engine / 'Handbook')
     # Build the disposable package from scratch. Never include the real providers.

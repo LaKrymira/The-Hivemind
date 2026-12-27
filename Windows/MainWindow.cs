@@ -28,14 +28,14 @@ internal sealed partial class MainWindow : Form
     };
 
     private bool pageReady, started, launched, busy, watchPending, closing, canClose, failed;
-    private bool formActive, suspended, updateForeground;
+    private bool formActive, suspended, updateForeground, lowPower;
     private string root = "";
     private JsonObject preferences = new();
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> Commands = new(StringComparer.Ordinal)
     {
         "setSources", "promote", "savePreferences", "testPreferences", "discover", "preview",
-        "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "clear",
+        "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "returnBatch", "clear",
         "resumeMail", "layout", "handbook", "saveBook", "revealBook", "supervisorSkill", "historyPreview", "trimHistory"
     };
 
@@ -98,8 +98,14 @@ internal sealed partial class MainWindow : Form
         Resize += (_, _) => Motion();
         VisibleChanged += (_, _) => SyncUpdateForeground();
         quota.VisibleChanged += (_, _) => Appearance();
-        quota.ShowDetails += () => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                                      Activate(); Post(new { type = "showQuota" }); };
+        void FocusWorkspace()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            web.Focus();
+        }
+        quota.ShowDetails += () => { FocusWorkspace(); Post(new { type = "showQuota" }); };
+        quota.ShowProject += () => { FocusWorkspace(); Post(new { type = "showProject" }); };
         quota.RefreshRequested += () =>
         {
             if (root.Length > 0) engine.Send(new { action = "discover", root });
@@ -214,10 +220,11 @@ internal sealed partial class MainWindow : Form
         if (!pageReady || !started || closing || failed) return;
         var appVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
         updateForeground = IsUpdateForeground;
+        lowPower = OnBattery;
 #if HIVE_TESTS
-        engine.Send(new { action = "ready", appVersion, updateForeground, updatesOffline = true });
+        engine.Send(new { action = "ready", appVersion, updateForeground, lowPower, updatesOffline = true });
 #else
-        engine.Send(new { action = "ready", appVersion, updateForeground });
+        engine.Send(new { action = "ready", appVersion, updateForeground, lowPower });
 #endif
         Motion();
         if (launched) return;
@@ -231,11 +238,16 @@ internal sealed partial class MainWindow : Form
     private bool IsUpdateForeground => formActive && Visible && WindowState != FormWindowState.Minimized &&
                                        !suspended && !failed;
 
+    private static bool OnBattery => SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
+
     private void SyncUpdateForeground()
     {
-        if (!launched || closing || updateForeground == IsUpdateForeground) return;
+        if (!launched || closing) return;
+        var battery = OnBattery;
+        if (updateForeground == IsUpdateForeground && lowPower == battery) return;
         updateForeground = IsUpdateForeground;
-        engine.Send(new { action = "updateForeground", active = updateForeground });
+        lowPower = battery;
+        engine.Send(new { action = "updateForeground", active = updateForeground, lowPower });
     }
 
     private void Motion()
@@ -243,7 +255,6 @@ internal sealed partial class MainWindow : Form
         if (!pageReady) return;
         SyncUpdateForeground();
         bool active = ContainsFocus && Visible && WindowState != FormWindowState.Minimized;
-        bool lowPower = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
         Post(new { type = "motion", active, lowPower });
     }
 
@@ -251,7 +262,11 @@ internal sealed partial class MainWindow : Form
         Ui(() =>
         {
             if (e.Mode == PowerModes.Suspend) suspended = true;
-            if (e.Mode == PowerModes.Resume) suspended = false;
+            if (e.Mode == PowerModes.Resume)
+            {
+                suspended = false;
+                quota.CheckExpiry();
+            }
             Motion();
             if (e.Mode == PowerModes.Resume) ActivateEngine(true);
         });

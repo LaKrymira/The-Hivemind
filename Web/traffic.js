@@ -16,7 +16,7 @@ function receiptText(e){
 }
 function transferRows(events){
  return [...events].sort((a,b)=>(b.updated||b.at)-(a.updated||a.at)).map(e=>{
-  const hint=[e.sender,'→',e.receiver,'·',eventVerb(e),e.path].join(' ');
+  const hint=[e.sender,'→',e.receiver,'·',eventVerb(e),e.path,'·',receiptText(e)].filter(Boolean).join(' ');
   return `<div class="transferLine ${eventTone(e)}">
     ${btn('transfer',`<time>${at(e.updated||e.at)}</time>
      <span class="journey"><b class="clip">${h(e.sender)}</b>${ico('right',13)}<b class="clip">${h(e.receiver)}</b></span>
@@ -169,7 +169,7 @@ function animateFlight(e,replay=false){
  if(flights.paused||ui.mode!=='graph'||!flightCurve(e))return false;
  const old=flights.active.get(e.id);
  if(old)clearFlight(old);
- // Rapid parallel reads should not obscure every member with a pile of labels.
+ // Keep only the most recent icon on each route.
  for(const f of flights.active.values()){
    if(f.event.source===e.source&&f.event.target===e.target)clearFlight(f);
  }
@@ -179,7 +179,7 @@ function animateFlight(e,replay=false){
  edge.setAttribute('class','pulseWire '+tone);
  $('wires').append(edge);
  el.className='parcel '+tone;
- el.innerHTML=`<span class="parcelIcon">${ico(flowIcon(e),15)}</span><span class="parcelInfo"><b>${replay?'回放 · ':''}${h(eventVerb(e))}</b>${e.path?`<span class="clip">${h(pathName(e.path))}</span>`:''}</span>`;
+ el.innerHTML=ico(flowIcon(e),15);
  $('traffic').append(el);
  const f={event:e,el,edge,replay,start:performance.now(),duration:flights.replay?2220:replay?3200:e.path?2500:1850,curve:null};
  flights.active.set(e.id,f);
@@ -191,7 +191,7 @@ function paintFlight(f,t){
  if(!c)return clearFlight(f);
  if(c.path!==f.curve){f.edge.setAttribute('d',c.path);f.curve=c.path}
  const reduced=flights.still;
- // The pause halfway leaves time to read the filename even for instant tools.
+ // Hold the icon briefly at the midpoint even for instant tools.
  const progress=reduced?.50:t<.32?.5*(1-(1-t/.32)**2):t<.63?.50:.50+.50*((t-.63)/.37)**1.7;
  const [x,y]=c.at(progress);
  const opacity=reduced?1:clamp(Math.min(t/.065,(1-t)/.11),0,1);

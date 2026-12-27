@@ -61,7 +61,7 @@ for pair in '780 575' '1100 710' '1360 830'; do
   render canvas "$width" "$height"
   render motion "$width" "$height"
   render instruments "$width" "$height" "metrics-$width"
-  for test in recovery conversation single-room workspace handbook markdown live preferences sources control windows balance updates workload keyboard_access draft_care team_canvas new_user history local_setup; do
+  for test in recovery conversation single-room workspace handbook markdown live preferences sources control windows balance updates workload keyboard_access draft_care team_canvas new_user history local_setup approval activity rates router budget; do
     render "$test" "$width" "$height"
   done
 done
