@@ -67,6 +67,10 @@ class SourceSelection:
         self.preference_error = ""
         self.configuring = True
         try:
+            if ("local" in disabled or
+                    old["local"]["baseURL"] != new["local"]["baseURL"] and
+                    new["local"]["baseURL"] not in self.local_checks):
+                self.reset_local_checks()
             for name in list(self.keys):
                 if name not in selected or not self.key_for(name):
                     self.keys.pop(name, None)
@@ -76,6 +80,7 @@ class SourceSelection:
             for name in disabled:
                 self.provider_epoch[name] += 1
                 self.providers.pop(name, None)
+                self.state["reports"].pop(name, None)
                 self.checked.pop(name, None)
             if disabled or old["privateMode"] != new["privateMode"]:
                 self.deny_all()

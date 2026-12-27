@@ -1,0 +1,4 @@
+interface:
+  display_name: "The Hivemind 主控"
+  short_description: "在一个工作间内分派任务、追踪各组员的成果并核对交付证据"
+  default_prompt: "请用 $hivemind-supervisor 组织当前工作间的团队，按成果拆分任务并核对执行证据。"

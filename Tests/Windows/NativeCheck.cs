@@ -42,6 +42,56 @@ internal static class NativeCheck
 
 internal sealed partial class MainWindow
 {
+    private static void CheckProgress()
+    {
+        NativeCheck.Log("Checking native progress, approval boundaries and quota expiry");
+        using var panel = new QuotaWindow();
+        var project = panel.Controls.OfType<QuotaWindow.ProjectButton>().Single();
+        var list = panel.Controls.OfType<ListView>().Single();
+        var refresh = panel.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().Single(b => b.Text == "刷新");
+        int requests = 0, opened = 0;
+        panel.RefreshRequested += () => requests++;
+        panel.ShowProject += () => opened++;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        void Update(string stage, int done, int total, long until, int files = 0)
+        {
+            panel.UpdateReport(JsonSerializer.SerializeToNode(new
+            {
+                root = @"D:\fixture\示例", preferences = new { sources = new[] { "codex" } },
+                projectProgress = new { name = "示例", stage, done, total, working = 2, waiting = 1,
+                    assistants = 1, approvals = 2, approved = 1, files, tone = "active" },
+                providers = new { codex = new { limitUntil = until, limits = new[] { new { name = "5 小时", percent = 25 } } } },
+                bees = new[] { new { name = "Bee1", contextLive = false, usage = new { total = 901, context = 800, window = 1000 } } }
+            })!.AsObject());
+        }
+        string Value(int n) => list.Items[n].SubItems[1].Text;
+        Update("执行分工中", 2, 4, now + 60000);
+        panel.Show();
+        string detail = project.AccessibleDescription ?? "";
+        if (!project.Visible || project.Text != "示例" || project.Fraction != 0.5 ||
+            !detail.Contains("2/4") || !detail.Contains("1 待处理") || !detail.Contains("1 助手运行中") ||
+            !detail.Contains("审批 1/2") || list.Items.Count != 2 || !Value(0).Contains("75%") ||
+            !Value(1).Contains("上次") || !Value(1).Contains("800"))
+            throw new InvalidDataException("Unexpected live snapshot");
+        project.PerformClick();
+        Update("已批准，待写入", 4, 4, now - 1);
+        string pending = project.AccessibleDescription ?? "";
+        if (opened != 1 || project.Fraction != 1 || !pending.Contains("待写入") || pending.Contains("已写入") ||
+            Value(0) != "已过期" || requests != 0) throw new InvalidDataException("Premature publication or automatic lookup");
+        panel.Hide();
+        Update("正在规划", 0, 0, now + 60000);
+        panel.Show();
+        if (project.Fraction != null || requests != 0) throw new InvalidDataException("Guessed progress or request on open");
+        refresh.PerformClick();
+        Update("已写入项目", 4, 4, now + 60000, 2);
+        if (requests != 1 || project.AccessibleDescription?.Contains("已写入 2 个文件") != true)
+            throw new InvalidDataException("Manual refresh or file count");
+        panel.UpdateReport(new JsonObject());
+        if (project.Visible || project.Fraction != null || project.Text.Length != 0 || list.Items.Count != 1 ||
+            Value(0) != "请选择接入来源") throw new InvalidDataException("Stale workspace");
+        NativeCheck.Log("PASS native project progress, cached quota, manual refresh and workspace reset");
+    }
+
     private static async Task CheckBalanceAsync()
     {
         // No bridge, screenshots or persistence for the account fixture.
@@ -126,12 +176,12 @@ internal sealed partial class MainWindow
         var core = web.CoreWebView2!;
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
         await UntilAsync("assembly version before setup",
-            "!S.root && S.appUpdate?.current==='1.5.2' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
+            "!S.root && S.appUpdate?.current==='1.6.0' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
         ActivateEngine(false);
         ActivateEngine(true);
         await Run("post('ready',{appVersion:'99.0.0'}); post('setAutoUpdate',{enabled:false})");
         await UntilAsync("trusted version and update toggle without a workspace",
-            "!S.root && S.appUpdate.current==='1.5.2' && S.appUpdate.automatic===false");
+            "!S.root && S.appUpdate.current==='1.6.0' && S.appUpdate.automatic===false");
         var updateFile = Path.Combine(dataDir, "updates.json");
         bool? SavedAutomatic() => JsonNode.Parse(File.ReadAllText(updateFile))?["automatic"]?.GetValue<bool>();
         if (SavedAutomatic() != false) throw new InvalidDataException();
@@ -148,10 +198,26 @@ internal sealed partial class MainWindow
             """);
         await UntilAsync("save model without making a call",
             "!ui.dialog && S.preferences.local.model==='offline-fixture' && S.providers.local.available");
+        await UntilAsync("local setup distinguishes configuration from a successful probe",
+            "S.preferences.trimInternal && S.preferences.supervisorOnly && " +
+            "!S.providers.local.probe && $('links').textContent.includes('已配置') && " +
+            "document.querySelector('.welcome')?.textContent.includes('文字')");
+        await Run("team(); document.querySelector('[data-act=showSkill]').click()");
+        await UntilAsync("bundled supervisor instructions via the Windows bridge",
+            "ui.dialog==='supervisorSkill' && $('modalContent').textContent.includes('分工') && " +
+            "$('modalContent').textContent.includes('验收') && !$('modalContent').textContent.includes('从桌面接入')");
+        await Run("dismiss(); document.querySelector('.welcome [data-act=draft]').click(); $('send').click()");
+        await UntilAsync("first project draft and two-person policy, no inference",
+            "ui.dialog==='confirm' && $('prompt').value.includes('新项目') && " +
+            "document.querySelector('[name=teamwork][value=shared]')?.disabled===false && !S.busy && " +
+            "$('callLimit')?.max==='128' && !!document.querySelector('[name=helperLimit][value=\"16\"]')");
+        await Run("dismiss(); $('prompt').value=''; sendState()");
         await Run("$('preferences').click(); $('prefTab-updates').click()");
         await UntilAsync("update settings reject non-boolean toggles",
-            "$('prefPanel-updates')?.textContent.includes('1.5.2') && S.appUpdate.automatic===false && " +
-            "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease')");
+            "$('prefPanel-updates')?.textContent.includes('1.6.0') && S.appUpdate.automatic===false && " +
+            "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease') && " +
+            "S.appUpdate.download?.automatic===false && $('prefAutoDownload')?.disabled===true && " +
+            "['win-x64','win-x64-framework-dependent'].includes(S.appUpdate.download.edition)");
         await Run("$('prefCheckUpdate').click()");
         await UntilAsync("manual update check reports offline mode",
             "S.appUpdate.status==='error' && S.appUpdate.detail.includes('禁用联网检查') && " +
@@ -164,6 +230,12 @@ internal sealed partial class MainWindow
         await Run("post('metricsBar',{mode:'compact',content:'usage'});post('toggleQuota')");
         await UntilAsync("floating usage window", "S.metricsMode==='compact' && S.quotaVisible");
         if (!quota.Visible) throw new InvalidOperationException();
+        var project = quota.Controls.OfType<QuotaWindow.ProjectButton>().Single();
+        if (!project.Visible || project.Text != Path.GetFileName(folder)) throw new InvalidDataException();
+        await Run("ui.right='quota'; ui.hidePanel=true; render()");
+        project.PerformClick();
+        await UntilAsync("project button returns to the conversation", "ui.right==='chat' && !ui.hidePanel");
+        CheckProgress();
         await CheckBalanceAsync();
         var projected = await Run("""
             (() => {

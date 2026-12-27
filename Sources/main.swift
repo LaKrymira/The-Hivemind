@@ -42,6 +42,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     private var metricsContent = UserDefaults.standard.string(forKey:"metricsContent") ?? "all"
     private var pageReady = false
     private var lastMotion: (active: Bool, lowPower: Bool)?
+    private var sleeping = false
     private var powerObservers: [NSObjectProtocol] = []
     private var started = false
     private var terminating = false
@@ -52,7 +53,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     private var pendingOpen: String?
     private var root = ""
     private let quota = QuotaPanel()
-    private let quotaItem = NSMenuItem(title: "显示额度悬浮窗", action: #selector(toggleQuota), keyEquivalent: "u")
+    private let quotaItem = NSMenuItem(title: "显示进度与额度悬浮窗", action: #selector(toggleQuota), keyEquivalent: "u")
     private let pinItem = NSMenuItem(title: "窗口置顶", action: #selector(togglePin), keyEquivalent: "")
     private let themeMenu = NSMenu(title: "外观")
     private let defaults = UserDefaults.standard
@@ -62,11 +63,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         NSWindow.allowsAutomaticWindowTabbing = false
         setUpMenus()
         quota.onVisibility = { [weak self] shown in
-            self?.quotaItem.title = shown ? "隐藏额度悬浮窗" : "显示额度悬浮窗"
+            self?.quotaItem.title = shown ? "隐藏进度与额度悬浮窗" : "显示进度与额度悬浮窗"
             self?.appearance()
         }
         quota.onDetails = { [weak self] in self?.showQuotaDetails() }
+        quota.onProject = { [weak self] in self?.showQuotaDetails(project:true) }
         quota.onRefresh = { [weak self] in self?.refresh() }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(willSleep),
+            name:NSWorkspace.willSleepNotification, object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(woke),
             name:NSWorkspace.didWakeNotification, object:nil)
         for name: Notification.Name in [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
@@ -137,17 +141,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     func windowDidChangeOcclusionState(_ notification: Notification) { syncMotion() }
     func windowDidMiniaturize(_ notification: Notification) { syncMotion() }
     func windowDidDeminiaturize(_ notification: Notification) { syncMotion() }
+    @objc private func willSleep(_ notification: Notification) {
+        sleeping = true
+        syncMotion()
+    }
     @objc private func woke(_ notification: Notification) {
+        sleeping = false
         syncMotion()
         syncStatus(wake:true)
+    }
+    private func syncUpdateForeground(_ active: Bool, lowPower: Bool? = nil) {
+        // The first value travels with ready. Only native window events can change it.
+        guard started, !engineExited, !terminating, let lastMotion else { return }
+        let low = lowPower ?? lastMotion.lowPower
+        guard lastMotion.active != active || lastMotion.lowPower != low else { return }
+        bridge.post(["action":"updateForeground", "active":active, "lowPower":low])
     }
     private func syncMotion() {
         guard pageReady, !terminating, let window else { return }
         let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
-        let active = visible && NSApp.isActive && window.isKeyWindow
+        let active = visible && NSApp.isActive && window.isKeyWindow && !sleeping
         let info = ProcessInfo.processInfo
         let low = info.isLowPowerModeEnabled || [.serious,.critical].contains(info.thermalState)
         guard lastMotion?.active != active || lastMotion?.lowPower != low else { return }
+        syncUpdateForeground(active, lowPower:low)
         lastMotion = (active,low)
         webView.callAsyncJavaScript("window.setMotionEnvironment({active, lowPower})",
                                     arguments:["active":active,"lowPower":low],in:nil,in:.page)
@@ -190,6 +207,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     }
 
     private func loadPage() {
+        syncUpdateForeground(false)
         pageReady = false
         lastMotion = nil
         startupView?.removeFromSuperview()
@@ -263,6 +281,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     private func receive(_ data:[String:Any]) {
         guard !terminating else {return}
         switch data["type"] as? String {
+        case "showDownload":
+            // Only show a verified package in this application's private cache.
+            guard let name = data["name"] as? String,
+                  name.range(of:#"\AThe-Hivemind-[0-9]+\.[0-9]+\.[0-9]+-macos-arm64\.zip\z"#,
+                             options:.regularExpression) != nil else { return }
+            let base = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".local/share/swarm-studio").resolvingSymlinksInPath()
+                .appendingPathComponent("downloads")
+            let file = base.appendingPathComponent(name)
+            guard file.resolvingSymlinksInPath().path == file.path,
+                  (try? file.resourceValues(forKeys:[.isRegularFileKey]))?.isRegularFile == true else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([file])
         case "showBook":
             guard data["root"] as? String == root, let path = data["path"] as? String else { return }
             let home = FileManager.default.homeDirectoryForCurrentUser
@@ -311,7 +341,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     private func firstOpen() {
         guard started else { return }
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
-        bridge.post(["action":"ready", "appVersion":version])
+        bridge.post(["action":"ready", "appVersion":version, "updateForeground":lastMotion?.active == true,
+                     "lowPower":lastMotion?.lowPower == true])
         guard root.isEmpty else {return}
         let args = ProcessInfo.processInfo.arguments
         if pendingOpen == nil, let idx = args.firstIndex(of:"--workspace"), args.indices.contains(idx+1) {
@@ -328,17 +359,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         bridge.post(["action":"open","path":path])
     }
     @objc private func chooseFolder() { presentFolder(clone:false) }
-    private func presentFolder(clone:Bool) {
+    private func presentFolder(clone:Bool, create:Bool = false) {
+        guard !busy, preferenceState["needsSetup"] as? Bool != true else {
+            publish(["type":"notice","error":true,"text":"请先完成接入设置和当前任务。"])
+            return
+        }
+        guard window.attachedSheet == nil else {return}
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         let source = root
+        if (create || clone) && !source.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath:source, isDirectory:true).deletingLastPathComponent()
+        }
         panel.prompt = clone ? "沿用蜂群" : "打开工作间"
-        panel.message = clone
-            ? "在新目录沿用角色、模型和分工。每个成员都从只读新会话开始。历史、配对和写入权限不会转移。"
-            : "选择蜂群共用的项目。连接 Debian 或为 Antigravity 绑定新目录时会单独确认。"
+        if clone {
+            panel.message = "点“新建文件夹”或选择未配置的项目。沿用角色、模型和分工，成员从只读新会话开始。历史、配对和写入权限不会转移。"
+        } else if create {
+            panel.message = "点“新建文件夹”，命名后选中它，以新团队开始。若选中已有工作间，将保留原配置和对话。"
+        } else {
+            panel.message = "选择蜂群共用的项目。连接 Debian 或为 Antigravity 绑定新目录时会单独确认。"
+        }
         panel.beginSheetModal(for:window) { [weak self] result in
             guard result == .OK, let path = panel.url?.resolvingSymlinksInPath().path else {return}
             if clone { self?.bridge.post(["action":"open","path":path,"copyFrom":source]) }
@@ -363,7 +406,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
             startupView?.removeFromSuperview()
             startupView = nil
             if !fatalText.isEmpty {fail(fatalText)} else {firstOpen()}
-        case "choose": presentFolder(clone: body["clone"] as? Bool == true && !root.isEmpty)
+        case "choose": presentFolder(clone: body["clone"] as? Bool == true && !root.isEmpty,
+                                     create: body["create"] as? Bool == true)
         case "recent":
             if let path = body["path"] as? String, recent().contains(path) {open(path)}
         case "reveal": reveal(body["path"] as? String ?? "")
@@ -373,11 +417,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
             guard !root.isEmpty, body["root"] as? String == root, !startingWatch else { return }
             watchFolder(root)
             bridge.post(["action":"ready"])
-        case "checkUpdate":
-            bridge.post(["action":"checkUpdate"])
-        case "setAutoUpdate":
+        case "checkUpdate","downloadUpdate","cancelDownload","revealDownload":
+            bridge.post(["action":action])
+        case "setAutoUpdate","setAutoDownload":
             if let enabled = body["enabled"] as? Bool {
-                bridge.post(["action":"setAutoUpdate", "enabled":enabled])
+                bridge.post(["action":action, "enabled":enabled])
             }
         case "openRelease":
             // Neither web content nor GitHub metadata can set the destination.
@@ -407,7 +451,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
             }
         case "provideCredential":
             if let provider = body["provider"] as? String { credentialSheet(provider) }
-        case "setSources","promote","savePreferences","testPreferences","discover","configure","preview","edit","remove","observe","preset","trust","approve","send","pause","stop","clear","resumeMail","layout","handbook","saveBook","revealBook":
+        case "setSources","promote","savePreferences","testPreferences","discover","configure","preview","edit","remove","observe","preset","trust","approve","send","pause","stop","returnBatch","clear","resumeMail","layout","handbook","saveBook","revealBook","supervisorSkill","historyPreview","trimHistory":
             bridge.post(body)
         default: break
         }
@@ -477,11 +521,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         if quota.visible { quota.hide() }
         else { quota.show(near:window) }
     }
-    private func showQuotaDetails() {
+    private func showQuotaDetails(project:Bool = false) {
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        publish(["type":"showQuota"])
+        publish(["type":project ? "showProject" : "showQuota"])
     }
     private func setPinned(_ value:Bool) {
         pinned = value

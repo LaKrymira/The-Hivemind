@@ -113,12 +113,35 @@ class LocalRecovery(LocalCodexFixture, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(codex._writer_busy(self.home, self.tid))
         self.assertFalse(codex._writer_busy(self.home, branch.session))
 
+    async def test_supervisor_keeps_busy_original_without_fork_or_queue(self):
+        from common import Store
+        from studio import Studio
+        app = Studio(lambda packet: None, Store(self.home.parent / "contact-studio"))
+        self.addAsyncCleanup(app.close)
+        app.state.update(path=self.root)
+        member = app.bees[0]
+        member.update(session=self.tid, model="", attached=False)
+        info = await codex.inspect_session(self.root, self.tid)
+        app.providers["codex"] = dict(available=True, sessions=[info])
+        self.assertTrue(app.supervisor_only and app.snapshot()["bees"][0]["codexInUse"])
+        await app.command("send", dict(root=self.root, target=member["id"], text="只发临时主管问答", token="1"))
+        await asyncio.wait_for(asyncio.gather(*app.jobs), timeout=10)
+        self.assertEqual(app.state["messages"][-1]["text"], "回执 2")
+        self.assertEqual(member["session"], self.tid)
+        self.assertTrue(self.owner.owns_session)
+        self.assertFalse(app.temporary)
+        self.assertEqual([p.get("ephemeral") for m,p in self.calls if m == "thread/start"], [True])
+        self.assertFalse(any(m in ("thread/fork","thread/queue/add","thread/resume") for m,_ in self.calls))
+        self.assertEqual(await self.owner.run("原对话仍然可以继续"), "回执 3")
+        self.assertNotIn("只发临时主管问答", self.server.requests[-1].decode())
+
     async def test_private_member_in_desktop(self):
         from common import Store
         from studio import Studio
         app = Studio(lambda packet: None, Store(self.home.parent / "studio"))
         self.addAsyncCleanup(app.close)
         app.state.update(path=self.root)
+        app.preferences["supervisorOnly"] = False  # Explicit direct member chat retains fork-on-conflict.
         member=app.bees[0]
         member.update(session=self.tid, model='', attached=False)
         info=await codex.inspect_session(self.root, self.tid)

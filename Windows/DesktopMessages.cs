@@ -42,6 +42,16 @@ internal sealed partial class MainWindow
                     StartWatch();
                     return;
                 case "fatal": Fail(Str(packet, "text")); return;
+                case "showDownload":
+                    var package = Str(packet, "name");
+                    if (System.Text.RegularExpressions.Regex.IsMatch(package,
+                        @"\AThe-Hivemind-[0-9]+\.[0-9]+\.[0-9]+-win-x64(?:-framework-dependent)?\.zip\z"))
+                    {
+                        var folder = Path.Combine(dataDir, "downloads");
+                        if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                            RevealUnder(folder, Path.Combine(folder, package));
+                    }
+                    return;
                 case "showBook":
                     if (Str(packet, "root") == root)
                     {
@@ -123,7 +133,7 @@ internal sealed partial class MainWindow
             switch (action)
             {
                 case "hotkey": Hotkey(Str(p, "key")); break;
-                case "choose": PickDirectory(Flag(p, "clone")); break;
+                case "choose": PickDirectory(Flag(p, "clone"), Flag(p, "create")); break;
                 case "recent":
                     string path = Str(p, "path");
                     if (display.Recent.Contains(path) && !busy)
@@ -138,9 +148,13 @@ internal sealed partial class MainWindow
                     if (ContainsFocus && Str(p, "root") == root) ActivateEngine(false);
                     break;
                 case "checkUpdate":
+                case "downloadUpdate":
+                case "cancelDownload":
+                case "revealDownload":
                     engine.Send(new { action });
                     break;
                 case "setAutoUpdate":
+                case "setAutoDownload":
                     if (p["enabled"] is JsonValue value && value.TryGetValue<bool>(out var enabled))
                         engine.Send(new { action, enabled });
                     break;
@@ -221,19 +235,23 @@ internal sealed partial class MainWindow
         Appearance();
     }
 
-    private void PickDirectory(bool clone)
+    private void PickDirectory(bool clone, bool create = false)
     {
         if (busy || Flag(preferences, "needsSetup")) { Notice("请先完成接入设置和当前任务。"); return; }
+        var source = root;
         using var chooser = new FolderBrowserDialog
         {
             UseDescriptionForTitle = true,
-            Description = clone ? "将蜂群用于新文件夹" : "选择工作间",
-            InitialDirectory = root
+            ShowNewFolderButton = true,
+            Description = clone ? "沿用蜂群 · 选择新文件夹，成员从只读新会话开始"
+                : create ? "新建工作间 · 点“新建文件夹”并命名，已有工作间保留原配置"
+                : "打开已有项目文件夹",
+            InitialDirectory = (create || clone) && source.Length > 0 ? Path.GetDirectoryName(source) ?? source : source
         };
         if (chooser.ShowDialog(this) != DialogResult.OK) return;
         var path = chooser.SelectedPath;
         if (!DesktopState.SafeLocalPath(path)) { Notice("请选取本机磁盘中的具体项目目录。"); return; }
-        engine.Send(new { action = "open", path, copyFrom = clone && root.Length > 0 ? root : null });
+        engine.Send(new { action = "open", path, copyFrom = clone && source.Length > 0 ? source : null });
     }
 
     private void RevealUnder(string folder, string target)

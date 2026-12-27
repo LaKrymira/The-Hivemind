@@ -1,11 +1,15 @@
 """File-system batches (FSEvents on macOS, the native host's watcher on Windows) arrive via
 the native host. No timer-based directory reads; only known paths are checked on events."""
 import asyncio
+import codecs
+from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 import os
 import re
+import selectors
 import stat
 import subprocess
+import time
 import unicodedata
 from common import clean, check, stamp
 import winpaths
@@ -19,6 +23,7 @@ SECRET = re.compile(r"^(?:\.env(?:\.|$)|\.npmrc$|\.pypirc$|\.netrc$|id_(rsa|dsa|
 EXCLUDE_FOLDED = {name.casefold() for name in EXCLUDE}
 WIN_SECRET = re.compile(r"^(?:_netrc|\.git-credentials)$|\.(?:pfx|ppk)$", re.I)
 FILE_MANAGER = "资源管理器" if winpaths.WINDOWS else "访达"
+GIT_TIMEOUT = 6
 
 
 def _filename(name):
@@ -69,7 +74,53 @@ def _git_command(root, args):
             getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def _git(root, *args, cap=400_000):
+async def _capture_windows(cmd, cap, **options):
+    # Windows pipes cannot be registered with selectors. Use the installed
+    # Proactor support and the same kill-on-close job as other Windows CLIs.
+    from adapters import winjob
+    process = await winjob.spawn(*cmd, **options)
+    prefix = bytearray()
+    try:
+        async with asyncio.timeout(GIT_TIMEOUT):
+            while chunk := await process.stdout.read(65536):
+                if len(prefix) < cap:
+                    prefix.extend(chunk[:cap-len(prefix)])
+            result = await process.wait()
+    except BaseException:
+        await winjob.stop(process)
+        raise
+    winjob.release(process)
+    return prefix if result == 0 else None
+
+
+def _capture_git(cmd, cap, **options):
+    """Drain through EOF to verify exit status, retaining only the requested prefix."""
+    if os.name == "nt":
+        # Both status and preview run in an existing worker, off the UI loop.
+        return asyncio.run(_capture_windows(cmd, cap, **options))
+    prefix = bytearray()
+    with subprocess.Popen(cmd, **options) as process:
+        try:
+            end = time.monotonic() + GIT_TIMEOUT
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise TimeoutError
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    if len(prefix) < cap:
+                        prefix.extend(chunk[:cap-len(prefix)])
+            if process.wait(timeout=max(0, end-time.monotonic())) == 0:
+                return prefix
+        finally:
+            if process.returncode is None:
+                process.kill()  # Popen.__exit__ closes the pipe and reaps the process.
+
+
+def _git(root, *args, cap=400_000, binary=False):
     # Limit operations to the selected repository. No network, writes, hook or diff driver.
     command = _git_command(root, args)
     if command is None:
@@ -77,13 +128,11 @@ def _git(root, *args, cap=400_000):
     cmd, cwd, env, flags = command
     extra = {"creationflags": flags} if flags else {}
     try:
-        result = subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=6, **extra)
+        result = _capture_git(cmd, cap=cap, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **extra)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if result.returncode:
-        return None
-    return result.stdout[:cap].decode("utf8", "replace")
+    return result if binary or result is None else result.decode("utf8", "replace")
 
 
 def status(root):
@@ -100,7 +149,12 @@ def status(root):
     if z is None:
         return None
     entries = {}
-    for row in z.split("\x00")[:-1]:
+    # Read only complete NUL-delimited entries and stop as soon as the list
+    # is full. A large checkout can have tens of thousands of rows here.
+    start = 0
+    while (end := z.find("\x00", start)) != -1:
+        row = z[start:end]
+        start = end + 1
         name = _filename(row[3:].rstrip("/"))
         if allowed(name):
             entries[name] = row[:2].strip()
@@ -188,6 +242,14 @@ def _signatures_portable(root, names):
     return result
 
 
+def _preview_text(data, limit):
+    # A multibyte diff can hit the byte cap well before the character cap.
+    # Ignore only an incomplete final code point at a known truncation.
+    partial = len(data) > limit
+    text, _ = codecs.utf_8_decode(memoryview(data)[:limit], "replace", not partial)
+    return text, partial
+
+
 def preview(root, name):
     check(allowed(name), "此文件不支持预览。")
     item = Path(root) / name
@@ -200,20 +262,25 @@ def preview(root, name):
     check(not item.exists() or item.is_file(), f"请在{FILE_MANAGER}中查看文件夹。")
     if (Path(root) / ".git").exists():
         options = ("--no-textconv", "--no-ext-diff", "--no-color", "--unified=3", "--ignore-submodules=all")
-        diff = _git(root, "diff", *options, "HEAD", "--", name, cap=64_000)
+        def changes(*revision):
+            data = _git(root, "diff", *options, *revision, "--", name, cap=64_001, binary=True)
+            return _preview_text(data, 64_000) if data is not None else (None, False)
+
+        diff, partial = changes("HEAD")
         if diff is None:
-            diff = (_git(root, "diff", *options, "--cached", "--", name, cap=64_000) or "") + (
-                _git(root, "diff", *options, "--", name, cap=64_000) or "")
+            staged, first = changes("--cached")
+            unstaged, second = changes()
+            diff, partial = (staged or "") + (unstaged or ""), first or second
         if diff:
-            return {"kind": "相对 HEAD", "text": clean(diff, 40_000), "partial": len(diff) > 40_000}
+            return {"kind": "相对 HEAD", "text": clean(diff, 40_000), "partial": partial or len(diff) > 40_000}
     if not item.exists():
         return {"kind": "已移除", "text": "文件已移除或重命名。"}
     fd = winpaths.open_regular(item)
     with os.fdopen(fd, "rb") as stream:
         data = stream.read(40_001)
     check(b"\0" not in data, f"二进制文件，请在{FILE_MANAGER}中打开。")
-    return {"kind": "当前内容", "text": clean(data[:40_000].decode("utf8", "replace"), 40_000),
-            "partial": len(data) > 40_000}
+    text, partial = _preview_text(data, 40_000)
+    return {"kind": "当前内容", "text": clean(text, 40_000), "partial": partial}
 
 
 class Changes:
@@ -246,15 +313,24 @@ class Changes:
                 if len(self.history) >= 320:
                     return
 
+    def _visible_paths(self):
+        # Reconciliation needs only names. Bound the projection before making
+        # any display rows, with live events ahead of Git and past runs.
+        git = self.git or {}
+        return islice(chain(reversed(self.seen),
+                            (k for k in git if k not in self.seen),
+                            (k for k in self.history if k not in self.seen and k not in git)), 320)
+
     def files(self):
-        rows = [dict(value, path=key, git=(self.git or {}).get(key, "")) for key, value in self.seen.items()]
-        rows.reverse()
-        for key, tag in (self.git or {}).items():
-            if key not in self.seen:
-                rows.append(dict(path=key, git=tag, at=0, kind="已有变更", source=""))
-        rows.extend(row for name, row in self.history.items()
-                    if name not in self.seen and name not in (self.git or {}))
-        return rows[:320]
+        rows, git = [], self.git or {}
+        for key in self._visible_paths():
+            if key in self.seen:
+                rows.append(dict(self.seen[key], path=key, git=git.get(key, "")))
+            elif key in git:
+                rows.append(dict(path=key, git=git[key], at=0, kind="已有变更", source=""))
+            else:
+                rows.append(self.history[key])
+        return rows
 
     def note(self, path, kind, source="", *, inherit=True):
         if winpaths.WINDOWS:
@@ -273,7 +349,7 @@ class Changes:
         if len(self.seen) > 320:
             del self.seen[next(iter(self.seen))]
 
-    def on_batch(self, batch, force=False, *, lost=False, directories=()):
+    def on_batch(self, batch, force=False, *, lost=False, directories=(), announce=True):
         updated = force or lost
         self.reconcile |= bool(updated)
         if lost:
@@ -311,7 +387,9 @@ class Changes:
             self.pending.intersection_update(self.seen)
             self.written_ids = {k:v for k,v in self.written_ids.items() if k in self.seen}
             self.dirty = True
-            self.emit()
+            # A wake or watcher restart isn't itself a new file event.
+            if announce:
+                self.emit()
             if not self.task or self.task.done():
                 self.task = asyncio.create_task(self._drain())
 
@@ -326,7 +404,7 @@ class Changes:
             moved, self.moved = self.moved, {}
             # Bound recovery to the visible list. A non-Git workspace has no
             # index of unobserved names. A drop remains visible to the user.
-            visible = {row["path"] for row in self.files()}
+            visible = set(self._visible_paths())
             names = visible if reconcile else pending
             # A directory rename need not emit events for any of its files.
             # Check at most one candidate per known file, with no subtree walk.
@@ -343,8 +421,10 @@ class Changes:
                                 break
                             parent = parent.rpartition("/")[0]
             before = {name: self.seen.get(name) for name in names}
-            samples = await asyncio.to_thread(_signatures, self.root, names.union(targets.values()))
+            paths = names.union(targets.values()) if targets else names
+            samples = await asyncio.to_thread(_signatures, self.root, paths) if paths else {}
             self.signatures = {k:v for k,v in self.signatures.items() if k in visible}
+            updated = False
             for name in names:
                 if name not in samples or before[name] is not self.seen.get(name):
                     continue  # A newer batch already superseded this read.
@@ -357,14 +437,17 @@ class Changes:
                     entry = self.seen.get(name)
                     if entry and entry["kind"] in ("新增", "更名"):
                         entry["kind"] = "修改"
+                        updated = True
                 if old is None and (record := self.history.get(name)):
                     # Older runs have no disk snapshot. Only claim a later write
                     # when its timestamp is strictly after a known completion.
                     end = record.get("completedAt")
                     if not sample:
                         record["kind"] = "已移除"
+                        updated = True
                     elif type(end) is int and 0 < end < sample[3] // 1_000_000:
                         record.update(kind="任务后更新", at=sample[3] // 1_000_000)
+                        updated = True
                 if name not in pending and old is not None and old != sample:
                     kind = "删除" if not sample else "新增" if not old else "修改"
                     destination = targets.get(name)
@@ -374,15 +457,20 @@ class Changes:
                         self.signatures[destination] = samples[destination]
                         kind = "更名"
                     self.note(name, kind, inherit=False)
-                    refresh = True
-            self.git = await asyncio.to_thread(status, self.root)
+                    refresh = updated = True
+            git = await asyncio.to_thread(status, self.root)
+            if git != self.git or (git and tuple(git) != tuple(self.git)):
+                self.git = git
+                updated = True
             if lost and not self.lost:
                 checked = "Git 和已知路径" if self.git is not None else "已知路径"
                 self.alert = f"部分文件事件缺失，已核对{checked}，仍可能遗漏新路径。"
-            self.emit()
-            if refresh:
-                await self.refresh()
+                updated = True
+            if updated:
                 self.emit()
+            if refresh:
+                # The refresh callback publishes any alert transition itself.
+                await self.refresh()
 
     async def close(self):
         if self.task:

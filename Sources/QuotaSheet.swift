@@ -47,7 +47,7 @@ private func symbol(_ name: String, _ size: CGFloat, _ description: String? = ni
         .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
 }
 @MainActor
-private final class PanelTool: NSButton {
+private class PanelTool: NSButton {
     private var hover: NSTrackingArea?
     private var inside = false { didSet { needsDisplay = true } }
     override func updateTrackingAreas() {
@@ -85,6 +85,123 @@ private class QuotaSeparator: NSView {
     override func draw(_ dirtyRect:NSRect) {
         NSColor.labelColor.withAlphaComponent(0.12).setFill()
         NSRect(x:0,y:0,width:bounds.width,height:0.5).fill()
+    }
+}
+
+/// One native button keeps the whole row clickable without activating the
+/// floating window. Only measured rounds have a track. Its fill never animates.
+@MainActor
+private final class ProjectButton: PanelTool {
+    private let name = label(13, .semibold)
+    private let stage = label(11.5, .medium)
+    private let rounds = label(11, .medium, .caption, digits:true)
+    private let summary = label(11, .regular, .caption, digits:true)
+    private let arrow = NSImageView()
+    private var fraction: Double?
+    private var accent = NSColor.caption
+    private var fullSummary = "", shortSummary = ""
+    private var previousRoot: String?
+    private var previousProgress: QuotaReport.ProjectProgress?
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame:frame)
+        title = ""
+        isBordered = false
+        name.lineBreakMode = .byTruncatingMiddle
+        rounds.alignment = .right
+        arrow.image = symbol("chevron.right", 10)
+        arrow.contentTintColor = .caption
+        for v in [name, stage, rounds, summary, arrow] as [NSView] { addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError("No nib") }
+
+    override func hitTest(_ point:NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    func update(_ report: QuotaReport) {
+        let p = report.progress
+        guard report.project != previousRoot || p != previousProgress else { return }
+        previousRoot = report.project
+        previousProgress = p
+        isHidden = report.project.isEmpty
+        isEnabled = !isHidden
+        let fallback = (report.project as NSString).lastPathComponent
+        name.stringValue = p.flatMap { $0.name.isEmpty ? nil : $0.name } ?? fallback
+        stage.stringValue = p?.stage ?? ""
+        stage.isHidden = p == nil
+        switch p?.tone {
+        case .active: accent = .systemBlue
+        case .waiting: accent = .lowQuota
+        case .blocked: accent = .criticalQuota
+        case .done: accent = .healthy
+        default: accent = .caption
+        }
+        fraction = p?.roundFraction
+        rounds.isHidden = fraction == nil
+        rounds.stringValue = ""
+        fullSummary = ""
+        shortSummary = ""
+        if let p {
+            if fraction != nil { rounds.stringValue = "\(p.done)/\(p.total) 回合" }
+            fullSummary = p.detail.components(separatedBy:" · ").filter { $0 != rounds.stringValue }.joined(separator:" · ")
+            var compact = [String]()
+            if p.total == 0 && p.done > 0 { compact.append("\(p.done) 回合") }
+            if p.working > 0 { compact.append("工作 \(p.working)") }
+            if p.assistants > 0 { compact.append("助手 \(p.assistants)") }
+            if p.waiting > 0 { compact.append("待处理 \(p.waiting)") }
+            if p.approvals > 0 { compact.append("审批 \(p.approved)/\(p.approvals)") }
+            if p.files > 0 { compact.append("写入 \(p.files) 个文件") }
+            shortSummary = compact.joined(separator:" · ")
+            if fullSummary.isEmpty { fullSummary = shortSummary }
+        }
+        let details = [name.stringValue, stage.stringValue, rounds.stringValue, fullSummary].filter { !$0.isEmpty }
+        toolTip = isHidden ? nil : details.joined(separator:"\n") + "\n查看项目详情"
+        setAccessibilityLabel((["查看项目详情"] + details).joined(separator:"，"))
+        needsDisplay = true
+        needsLayout = true
+    }
+
+    func height(short: Bool) -> CGFloat {
+        if isHidden { return 0 }
+        if stage.stringValue.isEmpty { return 30 }
+        return 47 + (fraction == nil ? 0 : 9) + (short || fullSummary.isEmpty ? 0 : 18)
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        name.frame = NSRect(x:8, y:4, width:max(0,w-34), height:19)
+        arrow.frame = NSRect(x:w-20, y:7, width:12, height:13)
+        let countWidth = fraction == nil ? 0 : min(w/2, ceil(rounds.attributedStringValue.size().width)+6)
+        rounds.frame = NSRect(x:w-8-countWidth, y:25, width:countWidth, height:17)
+        stage.frame = NSRect(x:19, y:24, width:max(0,w-30-countWidth), height:18)
+        let room = max(0,w-16)
+        let size = NSString(string:fullSummary).size(withAttributes:[.font:summary.font ?? NSFont.systemFont(ofSize:11)]).width
+        let text = size+5 > room && !shortSummary.isEmpty ? shortSummary : fullSummary
+        if summary.stringValue != text { summary.stringValue = text }
+        summary.isHidden = bounds.height < height(short:false) || fullSummary.isEmpty
+        summary.frame = NSRect(x:8,y:bounds.height-22,width:room,height:17)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.04).setFill()
+        NSBezierPath(roundedRect:bounds, xRadius:8, yRadius:8).fill()
+        super.draw(dirtyRect)
+        guard !stage.stringValue.isEmpty else { return }
+        accent.setFill()
+        NSBezierPath(ovalIn:NSRect(x:10,y:30,width:6,height:6)).fill()
+        guard let fraction, bounds.width > 20 else { return }
+        var track = NSRect(x:10,y:46,width:bounds.width-20,height:4)
+        NSColor.labelColor.withAlphaComponent(0.10).setFill()
+        NSBezierPath(roundedRect:track,xRadius:2,yRadius:2).fill()
+        if fraction > 0 {
+            track.size.width = max(1,track.width * fraction)
+            accent.setFill()
+            NSBezierPath(roundedRect:track,xRadius:2,yRadius:2).fill()
+        }
     }
 }
 
@@ -291,16 +408,25 @@ final class QuotaSheet: NSVisualEffectView {
     private let list = QuotaList()
     private let header = label(13, .semibold)
     private let badge = NSImageView()
-    private let project = label(10.5, .medium, .caption)
+    private let progress = ProjectButton(frame:.zero)
+    var project: NSButton { progress }
     private let total = label(13, .semibold, .labelColor, digits:true)
     private let usage = label(11, .regular, .caption)
     private let context = label(11, .medium, .caption)
     private let top = QuotaSeparator(), bottom = QuotaSeparator()
-    let close = tool("xmark", "关闭额度悬浮窗")
+    let close = tool("xmark", "关闭悬浮窗")
     let refresh = tool("arrow.clockwise", "刷新额度与连接")
     let details = tool("arrow.up.forward.square", "在主窗口查看账号额度")
     let compact = tool("arrow.down.right.and.arrow.up.left", "切换紧凑模式")
     let pin = tool("pin.fill", "取消置顶")
+
+    static func preferredHeight(for report: QuotaReport) -> CGFloat {
+        let rows = report.sources.reduce(0) {
+            $0 + 36 + 35 * $1.limits.count + 36 * ($1.balance?.items.count ?? 0)
+        }
+        let overview = report.project.isEmpty ? 0 : report.progress == nil ? 36 : 80
+        return CGFloat(min(640, max(318, 102 + overview + rows)))
+    }
 
     var pinned = true {
         didSet {
@@ -326,14 +452,14 @@ final class QuotaSheet: NSVisualEffectView {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = list
-        for v in [backdrop, badge, header, project, refresh, details, compact, pin, close, scroll, top, bottom,
+        for v in [backdrop, badge, header, progress, refresh, details, compact, pin, close, scroll, top, bottom,
                   total, usage, context] as [NSView] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError("No nib") }
 
     override func hitTest(_ point:NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        if hit === badge || hit === header || hit === project { return self }
+        if hit === badge || hit === header { return self }
         return hit
     }
 
@@ -346,8 +472,8 @@ final class QuotaSheet: NSVisualEffectView {
         } else {
             refresh.toolTip = r.canRefresh ? "刷新额度与连接" : "正在检查额度与连接"
         }
-        project.stringValue = r.project.isEmpty ? "未选工作间" : (r.project as NSString).lastPathComponent
-        project.toolTip = r.project
+        header.stringValue = r.progress == nil ? "剩余额度" : "进度与额度"
+        progress.update(r)
         total.stringValue = r.reporting == 0 ? "未上报" : numberText(r.tokens)
         total.toolTip = "全组累计 Token · \(r.reporting)/\(r.members) 位成员有记录，含已接入会话的历史"
         usage.toolTip = total.toolTip
@@ -374,20 +500,24 @@ final class QuotaSheet: NSVisualEffectView {
         let w = bounds.width, h = bounds.height
         let mini = w < Self.narrow
         let pad: CGFloat = mini ? 12 : 16
-        let head: CGFloat = mini ? 42 : 51
-        let foot: CGFloat = mini ? 53 : 61
+        let short = h < 256
+        let toolbar: CGFloat = mini || short ? 35 : 40
+        let overview = progress.height(short:short)
+        let head = toolbar + overview + (overview == 0 ? 0 : 6)
+        let foot: CGFloat = short ? 43 : mini ? 53 : 61
         let buttons: CGFloat = mini ? 24 : 28
         let tools = [close,pin,compact,details,refresh]
-        let titleWidth = max(0, w-2*pad-buttons*CGFloat(tools.count)-18)
-        let offset = round((head-24)/2)
+        let titleX = mini ? pad : pad+22
+        let titleWidth = max(0, w-pad-buttons*CGFloat(tools.count)-titleX)
+        let offset = round((toolbar-24)/2)
+        badge.isHidden = mini
         badge.frame = NSRect(x:pad, y:offset+3, width:17, height:17)
-        header.frame = NSRect(x:pad+22, y:mini ? 12 : 8, width:titleWidth, height:19)
-        project.isHidden = mini
-        project.frame = NSRect(x:pad+22, y:26, width:titleWidth, height:17)
+        header.frame = NSRect(x:titleX, y:offset+2, width:titleWidth, height:19)
+        progress.frame = NSRect(x:pad-8, y:toolbar, width:w-2*pad+16, height:overview)
         for (i, b) in tools.enumerated() {
             b.frame = NSRect(x:w - pad + 5 - CGFloat(i+1)*buttons, y:offset, width:buttons-1, height:24)
         }
-        let hint = mini ? "展开额度悬浮窗" : "切换紧凑模式"
+        let hint = mini ? "展开悬浮窗" : "切换紧凑模式"
         if compact.toolTip != hint || compact.image == nil {
             compact.toolTip = hint
             compact.image = symbol(mini ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left", 12, hint)
@@ -397,9 +527,9 @@ final class QuotaSheet: NSVisualEffectView {
         list.fit(width:scroll.contentSize.width)
         let y = h - foot
         bottom.frame = NSRect(x:0, y:y, width:w, height:1)
-        usage.frame = NSRect(x:pad, y:y+9, width:75, height:17)
-        total.frame = NSRect(x:pad+75, y:y+7, width:w-pad*2-75, height:19)
-        context.frame = NSRect(x:pad, y:y+(mini ? 28 : 31), width:w-pad*2, height:18)
+        usage.frame = NSRect(x:pad, y:y+(short ? 4 : 9), width:75, height:17)
+        total.frame = NSRect(x:pad+75, y:y+(short ? 2 : 7), width:w-pad*2-75, height:19)
+        context.frame = NSRect(x:pad, y:y+(short ? 22 : mini ? 28 : 31), width:w-pad*2, height:18)
     }
 }
 

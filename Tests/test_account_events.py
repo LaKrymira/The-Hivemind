@@ -119,6 +119,44 @@ class AccountEvents(unittest.IsolatedAsyncioTestCase):
         (await self.pending()).set_result(self.account())
         await self.wait(self.app.background)
 
+    async def test_low_power_reuses_only_live_samples_and_never_blocks_a_manual_query(self):
+        await self.open_with_account()
+        await self.command("updateForeground", active=True, lowPower=True)
+        at = self.provider["quotaAt"]
+        self.now += 200_000
+        for _ in range(8):
+            self.app.refresh_quota(automatic=True)
+            self.app.refresh_status("gravity")
+        self.assertFalse(self.app.background)
+        self.assertEqual(self.provider["quotaAt"], at)
+        self.assertEqual(self.gravity.refresh_usage.await_count, 1)
+        self.app.refresh_quota()
+        (await self.pending()).set_result(self.account(40, reset=10))
+        await self.wait(self.app.background)
+        self.assertEqual(self.provider["limits"][0]["percent"], 40)
+        self.now += 10_000
+        self.app.refresh_quota(automatic=True)
+        (await self.pending()).set_result(self.account(42))
+        await self.wait(self.app.background)
+        self.assertEqual(self.gravity.refresh_usage.await_count, 3)
+        await self.command("updateForeground", active=True, lowPower=False)
+        self.app.refresh_quota(automatic=True)
+        (await self.pending()).set_result(self.account(43))
+        await self.wait(self.app.background)
+        self.assertEqual(self.gravity.refresh_usage.await_count, 4)
+
+    async def test_explicit_source_removal_invalidates_the_account_report(self):
+        await self.open_with_account()
+        self.assertIn("gravity", self.app.state["reports"])
+        await self.command("setSources", sources=["codex"])
+        self.assertNotIn("gravity", self.app.providers)
+        self.assertNotIn("gravity", self.app.state["reports"])
+        await self.command("setSources", sources=["codex", "gravity"])
+        self.assertNotIn("limits", self.provider)
+        (await self.pending()).set_result(self.account(17))
+        await self.wait(self.app.background)
+        self.assertEqual(self.provider["limits"][0]["percent"], 17)
+
     async def test_slow_query_is_independent_and_manual_refresh_is_targeted(self):
         self.app.refresh_quota()
         self.assertFalse(self.app.background)

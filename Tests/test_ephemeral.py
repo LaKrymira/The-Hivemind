@@ -111,7 +111,10 @@ class TemporaryCodex(LocalCodexFixture, unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(liaison["session"], self.tid)
             tid = tid or liaison["session"]
             self.assertEqual([b["session"] for b in app.bees], ["", "", "", tid])
-            self.assertEqual(len([m for m in app.state["messages"] if m["run"]==last]), 5)
+            self.assertEqual([m["stage"] for m in app.state["messages"] if m["run"]==last], ["goal","final"])
+            self.assertEqual(run["retiredMessages"], 3)
+            self.assertTrue(run["compacted"])
+            self.assertEqual(run["participants"][worker["id"]]["work"]["returned"], 1)
             self.assertIn(f"回执 {4+n*4}", self.server.requests[-1].decode())
             self.assertIn("## 本职工作",self.server.requests[-1].decode())
             if n:
@@ -132,6 +135,34 @@ class TemporaryCodex(LocalCodexFixture, unittest.IsolatedAsyncioTestCase):
                          [True,True,True,False,True,True,True])
         self.assertEqual([p["threadId"] for m,p in self.calls if m=="thread/resume"],[tid])
         self.assertFalse(any(m in ("thread/queue/add","thread/fork","thread/name/set") for m,_ in self.calls))
+
+    async def test_supervised_pipeline_persists_only_the_actual_goal_and_one_answer_thread(self):
+        from common import Store, preset
+        from studio import Studio
+        app = Studio(lambda packet: None, Store(self.home.parent / "supervised"))
+        self.addAsyncCleanup(app.close)
+        app.state.update(path=self.root, bees=preset(False))
+        app.providers["codex"] = dict(available=True, sessions=[])
+        lead,worker,review,_ = app.bees
+        self.server.answers = {2: json.dumps(dict(intent="deliver", summary="独立复核", tasks=[
+            dict(id="one",member=worker["id"],task="交付正文",deliverable="文稿",after=[]),
+            dict(id="two",member=review["id"],task="复核",after=["one"])
+        ]),ensure_ascii=False)}
+        goal = "给首次使用者写一份上手指南"
+        request = dict(leader=lead["id"], members=[lead["id"],worker["id"],review["id"]],
+                       teamwork="shared", intent="deliver")
+        await app.command("send",dict(root=self.root,target="flow",text=goal,delegate=request))
+        await asyncio.wait_for(asyncio.gather(*app.jobs),20)
+        self.assertEqual([m["text"] for m in app.state["messages"]],[goal,"回执 5"])
+        self.assertEqual([p.get("ephemeral",False) for m,p in self.calls if m=="thread/start"],
+                         [True, True, True, False])
+        self.assertFalse(any(m in ("thread/queue/add","thread/fork") for m,_ in self.calls))
+        self.assertIn("回执 4", self.server.requests[-1].decode())
+        await app.close()
+        with closing(sqlite3.connect(f"file:{self.home}/state_5.sqlite?mode=ro",uri=True)) as db:
+            threads=db.execute("SELECT id,title,first_user_message,archived FROM threads WHERE id<>?",
+                              (self.tid,)).fetchall()
+            self.assertEqual(threads,[(lead["session"],goal,goal,0)])
 
     async def test_large_context_keeps_user_text_separate_and_complete(self):
         agent = self.make(ephemeral=True,attached=False,session="")

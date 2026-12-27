@@ -91,7 +91,7 @@ class _DshError(Exception):
 
 
 def _count(value: Any) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+    if type(value) is int and 0 <= value < 10**14:
         return value
     return None
 
@@ -109,7 +109,9 @@ class _Turn:
         self.output = 0
         self.total = 0
         self.cached = 0
-        self.has_cached = False
+        self.complete_cache = True
+        self.incomplete = False
+        self.last_step = None
         self.steps = 0
 
 
@@ -450,6 +452,13 @@ class Adapter:
 
         if kind == "status":
             if event.get("phase") == "step_end":
+                # Ordered headless stream. Retries are included in step_end.
+                # Repeated samples for an identified step must not be re-billed.
+                key = (_count(event.get("turn")), _count(event.get("step")))
+                if None not in key:
+                    if turn.last_step is not None and key <= turn.last_step:
+                        return
+                    turn.last_step = key
                 self._add_usage(turn, event.get("usage"), model)
         elif kind == "final":
             if event.get("sessionId") != turn.session_id:
@@ -470,11 +479,12 @@ class Adapter:
         # thinking / text / tool / anything else: never forwarded.
 
     def _add_usage(self, turn: _Turn, usage: Any, model: str) -> None:
-        if not isinstance(usage, dict):
-            return
+        usage = usage if isinstance(usage, dict) else {}
         inp = _count(usage.get("inputTokens"))
         out = _count(usage.get("outputTokens"))
-        if inp is None and out is None:
+        if inp is None or out is None:
+            turn.incomplete = True
+            self._emit(dict(type="usage", scope="turn", model=model, incomplete=True))
             return
         cache_read = _count(usage.get("cacheReadTokens"))
         cache_write = _count(usage.get("cacheWriteTokens")) or 0
@@ -487,9 +497,10 @@ class Adapter:
         turn.input += step_in
         turn.output += step_out
         turn.total += step_total
-        if cache_read is not None:
+        if cache_read is None:
+            turn.complete_cache = False
+        else:
             turn.cached += cache_read
-            turn.has_cached = True
         event = {
             "type": "usage",
             "scope": "turn",
@@ -498,8 +509,10 @@ class Adapter:
             "output": turn.output,
             "total": turn.total,
         }
-        if turn.has_cached:
+        if turn.complete_cache:
             event["cached"] = turn.cached
+        if turn.incomplete:
+            event["incomplete"] = True
         self._emit(event)
 
     def _result(self, turn: _Turn, rc: int, key: str) -> str:

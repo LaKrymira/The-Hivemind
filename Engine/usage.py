@@ -33,15 +33,19 @@ def limits(rows):
     return out
 
 
-def merge(bee, event, serial, *, sampled=None):
+def merge(bee, event, serial, *, sampled=None, temporary=False):
+    """Return whether the persisted reading changed, including its freshness."""
     fields = {k: event[k] for k in (*COUNTERS, "context", "window")
               if type(event.get(k)) is int and event[k] >= (1 if k == "window" else 0)}
     model = clean(event.get("model"), 120)
     if not fields and not model:
-        return
-    u = bee.setdefault("usage", {})
+        return False
+    u = bee.setdefault("shortUsage" if temporary else "usage", {})
     at = stamp() if sampled is None else sampled
-    turn = event.get("scope") == "turn"
+    # Same-time reports can still add a window or change the turn. Only these
+    # need comparison. The nested turn baseline is replaced, never mutated.
+    previous = u.copy() if u.get("at") == at else None
+    turn = temporary or event.get("scope") == "turn"
     other_model = model and u.get("model") and model != u["model"]
     new_turn = turn and (u.get("_serial") != serial and u.get("_contextTurn") != serial)
     new_total = not turn and "total" in fields and fields["total"] != u.get("total")
@@ -77,4 +81,5 @@ def merge(bee, event, serial, *, sampled=None):
     u.update(fields, at=at)
     if "input" in fields and "output" in fields and "total" not in fields:
         u["total"] = u["input"] + u["output"]
+    return u != previous
 

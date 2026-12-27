@@ -44,7 +44,13 @@ private extension AppDelegate {
                 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                 guard let version, version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options:.regularExpression) != nil
                     else { fail("bundled version") }
+                try await js("Background window does not check for updates",
+                             "if (S.appUpdate.status !== 'idle' || S.appUpdate.checkedAt) throw new Error('background check');")
+                // This isolated app cannot take focus. Simulate the native transition
+                // through the same engine command as a real foreground window.
+                bridge.post(["action":"updateForeground", "active":true])
                 try await js("GitHub release check, toggle and manual refresh", "await nativeCheck.updates('\(version)');")
+                bridge.post(["action":"updateForeground", "active":false])
                 try await js("Top usage bar visibility, filter and restore", "await nativeCheck.instruments();")
                 guard defaults.string(forKey:"metricsMode") == "open",
                       defaults.string(forKey:"metricsContent") == "all" else { fail("metrics preferences") }
@@ -70,7 +76,10 @@ private extension AppDelegate {
                 try await js("Read, edit and persist role Markdown and model guide", "await nativeCheck.handbook();")
                 try await js("Single room, selective dispatch, temporary helpers and nested results", "await nativeCheck.automatic();")
                 try await js("Follow-up with one retained context and no extra agent dispatch", "await nativeCheck.follow();")
-                try await js("Worker writes a real isolated file, reports context, returns to sleep and retains attribution", "await nativeCheck.editGoal();")
+                try await js("Worker proposes an isolated file, the host publishes it only after review and final approval", "await nativeCheck.editGoal();")
+                guard try String(contentsOf:second.appendingPathComponent("worker-proof.txt"), encoding:.utf8) == "native worker" else {
+                    fail("host did not apply approved content")
+                }
                 try "ignore".write(to: first.appendingPathComponent("old.txt"), atomically: false, encoding: .utf8)
                 try "new".write(to: second.appendingPathComponent("current.txt"), atomically: false, encoding: .utf8)
                 try await js("Watcher isolation, recent directory and persistence", "await nativeCheck.restore();")

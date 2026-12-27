@@ -195,6 +195,28 @@ class TestPreferences(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(KEY,str(self.sent))
         self.assertFalse((await self.save(dsh=dict(enabled=True,path="/bin/sh")))["ok"])
 
+    async def test_probe_is_explicit_endpoint_scoped_and_invalidated_after_a_failed_retry(self):
+        async with FakeServer(raw_reply(200, b'{"data":[{"id":"one"}]}')) as server:
+            await self.select("local")
+            cfg=dict(enabled=True,baseURL=server.base,model="one")
+            self.assertTrue((await self.save(local=cfg))["ok"])
+            self.assertFalse(server.requests)
+            provider=lambda:self.app.snapshot()["providers"]["local"]
+            self.assertNotIn("probe",provider())
+            await self.app.preference_command("testPreferences",dict(provider="local",settings=cfg))
+            self.assertEqual(provider()["probe"]["status"], "responded")
+            self.assertEqual([r["method"] for r in server.requests], ["GET"])
+            await self.key("local", KEY)
+            self.assertNotIn("probe",provider())
+            await self.key("local", "")
+        await self.app.preference_command("testPreferences",dict(provider="local",settings=cfg))
+        self.assertEqual(provider()["probe"]["status"], "failed")
+        self.assertNotIn(KEY, str(self.sent))
+        other=cfg|dict(baseURL="http://localhost:12433/v1")
+        self.assertTrue((await self.save(local=other))["ok"])
+        self.assertNotIn("probe",provider())
+        self.assertNotIn("probe",self.app.preference_file.read_text())
+
     async def test_local_detection_and_key_split_across_events(self):
         ids=dict(data=[dict(id="modelA"),dict(id=KEY),dict(id="modelA")])
         async with FakeServer(raw_reply(200,json.dumps(ids).encode())) as server:

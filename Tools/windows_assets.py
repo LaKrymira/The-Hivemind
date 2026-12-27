@@ -1,6 +1,8 @@
-"""Package the same offline interface and original app icon for WinForms."""
+"""Build the offline WinForms assets and a standard Explorer-compatible ZIP."""
+import argparse
 from pathlib import Path
 import struct
+import zipfile
 from pack_web import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +35,30 @@ def icon(data):
     return header + payload
 
 
-if __name__ == "__main__":
-    target = ROOT / "build/windows/assets"
+def build_assets(target):
     target.mkdir(exist_ok=True, parents=True)
     (target / "index.html").write_bytes(bundle(ROOT / "Web").encode("utf-8"))
     (target / "Hivemind.ico").write_bytes(icon((ROOT / "Assets/SwarmStudio.icns").read_bytes()))
+
+
+def package(source, target):
+    if not source.is_dir():
+        raise NotADirectoryError(source)
+    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(source.parent).as_posix())
+    with zipfile.ZipFile(target) as archive:
+        if not archive.namelist() or archive.testzip() is not None:
+            raise zipfile.BadZipFile("Empty or corrupt Windows package")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", type=Path, nargs="?", default=ROOT / "build/windows/assets")
+    parser.add_argument("--zip-dir", type=Path)
+    args = parser.parse_args()
+    if args.zip_dir:
+        package(args.zip_dir, args.target)
+    else:
+        build_assets(args.target)

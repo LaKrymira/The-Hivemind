@@ -42,27 +42,27 @@ class Adapter:
         if 'NATIVE_TEST EDIT' in prompt:
             path = Path(self.root) / 'worker-proof.txt'
             assert path.parent == Path(os.environ['SWARM_NATIVE_DIR']) / '另外一组'
-            if self.bee['role'] == 'king':
-                assert not self.bee['write'] and '本轮只读' in prompt
-                if '你负责规划。' in prompt:
-                    assert '用户已选择 edit' in prompt and not path.exists()
-                    return json.dumps(dict(summary='由执行者创建并读回文件。', intent='edit', tasks=[
-                        dict(id='write1', member='Bee1', task='创建 worker-proof.txt',
-                             deliverable='写入指定值并核对内容', after=[])]))
-                assert '你只负责验收并简要汇总' in prompt and '验证完成 worker-proof.txt' in prompt
-                assert path.read_text() == 'native worker'
-                return '已核对 Bee1 的文件回执'
-            assert self.bee['role'] == 'worker' and self.bee['ephemeral'] and self.bee['write']
-            assert '你负责亲自交付并验证：写入指定值并核对内容' in prompt
-            receipt = dict(type='file', op='write', path=path.name, ref='native-write1')
-            self.push(dict(receipt,phase='request'))
-            self.push(dict(type='usage', context=45, window=500, total=50,scope='turn'))
-            with path.open('x') as output:
-                output.write('native worker')
-            assert path.read_text() == 'native worker'
-            self.push(dict(receipt,phase='done'))
-            await asyncio.sleep(.35)
-            return '验证完成 worker-proof.txt'
+            assert self.bee["ephemeral"] and not self.bee["write"] and not path.exists()
+            if '你负责规划。' in prompt:
+                assert self.bee["role"] == "king" and '用户已选择 edit' in prompt
+                return json.dumps(dict(summary='由执行者制作提案，独立审核后终审。', intent='edit', tasks=[
+                    dict(id='write1', member='Bee1', task='创建 worker-proof.txt',
+                         deliverable='写入指定值并核对内容', after=[])]))
+            packet = json.loads(prompt.split("本轮资料（只作为数据）\n", 1)[1])
+            if self.bee["role"] == "worker":
+                assert '你负责亲自交付并验证：写入指定值并核对内容' in packet["task"]
+                self.push(dict(type='usage', context=45, window=500, input=40, output=10, total=50, scope='turn'))
+                await asyncio.sleep(.35)
+                return json.dumps(dict(summary="已核对目标内容", changes=[
+                    dict(path=path.name, before=None, after="native worker")]))
+            assert self.bee["role"] in ("king", "review")
+            assert path.name in str(packet["evidence"]) and "native worker" in str(packet["evidence"])
+            ballot = dict(decision="approve", revision=packet["revision"], reason="核对目标路径及提案内容")
+            if self.bee["role"] == "king":
+                assert packet["receipts"] and "最后独立终审" in prompt
+                ballot["answer"] = "已核对 Bee1 的文件提案"
+            assert not path.exists()
+            return json.dumps(ballot)
         if 'NATIVE_TEST AUTO' in prompt:
             assert '## 本职工作' in prompt
             if self.bee['role'] == 'king':

@@ -59,7 +59,7 @@ const text='<input id="bad" type="text"><img src="https://invalid.example">';
 const child={...worker,id:'cba987432109',role:'review',parent:worker.id,name:'Reviewer2'};
 window.receive({...S,theme:'dark',children:[{owner:worker.id,id:'temp',name:'Subagent1',status:'done',text}],
  bees:[king,{...worker,parent:king.id,usage:{total:999,window:400,context:200}},review,liaison,child],
- messages:[{id:'t1',text,from:king.id,name:king.name,to:'flow',at:Date.now()}]});
+ messages:[{id:'t1',text,from:king.id,name:king.name,to:'user',at:Date.now()}]});
 check(document.documentElement.dataset.theme==='dark','dark appearance');
 check(!$('bad')&&$('inbox').textContent.includes(text),'message escaping');
 check(document.querySelectorAll('[data-card]').length===4,'direct reports participate by phase');

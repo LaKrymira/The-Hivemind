@@ -128,6 +128,7 @@ function modelForm(){
   help.innerHTML=(code?`<code>${h(code)}</code> `:'')+h(feedback);
  }else if(dedicated){
   help.textContent=join?'保存后订阅原会话的公开动态。发消息时将进入原窗口的队列，不会打断当前任务。':
+    supervised()?'原窗口占用时，主管问答与派工临时执行，不创建分支，也不改变原绑定。':
     '派工时不自动创建分支。若被其他窗口占用，将临时执行。单独发消息时仍可从已保存的进度建立分支。';
  }else{
   help.textContent=(session?session.mode+'。':'')+(owner?'原线程沿用其模型与权限，忙时会在下一轮接收。':d.loading?'正在连接，模型列表会自动更新。':d.detail||'先在连接面板中检查引擎。');

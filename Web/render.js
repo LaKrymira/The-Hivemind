@@ -12,15 +12,15 @@ function platformLabels(){
  document.documentElement.dataset.platform='windows';
  $('folder').title='打开工作间 · Ctrl+O';
  $('preferences').title='个性化设置 · Ctrl+,';
- $('quotaFloat').title='显示或隐藏额度悬浮窗 · '+quotaShortcut();
+ $('quotaFloat').title='显示或隐藏进度与额度悬浮窗 · '+quotaShortcut();
  $('add').title='添加蜜蜂 · 也可双击画布空白处或按 Ctrl+N';
  $('kbd').textContent='Ctrl+Enter 发送';
  $('send').title='发送 · Ctrl+Enter';
- $('view').setAttribute('aria-label','蜂群画布。双击空白处添加蜜蜂，拖动蜜蜂调整位置，拖动空白处平移，按住 Ctrl 滚动鼠标滚轮缩放。');
+ $('view').setAttribute('aria-label','蜂群画布。双击空白处添加蜜蜂，左右拖动同级成员排序，拖动空白处平移，按住 Ctrl 滚动鼠标滚轮缩放。');
 }
 const h = text => String(text ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const roles = {king:"Supervisor", worker:"Worker", review:"Reviewer", liaison:"Liaison"};
-const prefixes={king:'Supervisor',worker:'Bee',review:'Reviewer',liaison:'Liaison'};
+const roles = {king:"Supervisor", router:"Router", worker:"Worker", review:"Reviewer", liaison:"Liaison"};
+const prefixes={king:'Supervisor',router:'Router',worker:'Bee',review:'Reviewer',liaison:'Liaison'};
 function proposedName(role,id=''){
  const taken=new Set(S.bees.filter(b=>b.id!==id&&!(role==='king'&&b.role==='king'&&b.autoName)).map(b=>b.name.toLowerCase()));
  let n=1;
@@ -28,7 +28,7 @@ function proposedName(role,id=''){
  return prefixes[role]+n;
 }
 const stages = {king:"规划分工",worker:"并行执行",review:"审查验收",liaison:"汇总交付",
-                plan:"拆解目标",work:"执行分工",wrap:"汇总交付"};
+                plan:"拆解目标",work:"执行分工",wrap:"汇总交付",approval:"逐级审批"};
 const aliases={codex:"Codex",cage:"Claude Cage",gravity:"Antigravity",local:"本地模型",dsh:"DeepSeek Harness",peer:"外部接入"};
 const textSource=p=>p==='local'||p==='dsh';
 const providerKeys=()=>(S.preferences?.sources||['codex','gravity','cage',...['local','dsh'].filter(p=>S.preferences?.[p]?.enabled)]).filter(supportedSource);
@@ -36,7 +36,7 @@ const supervised=()=>S.preferences?.supervisorOnly!==false;
 const privateRoom=()=>S.preferences?.privateMode===true;
 const supervisor=()=>S.bees.find(b=>b.role==='king');
 const states={idle:'待命',waiting:'等待中',running:'执行中',done:'已完成',error:'遇到问题',stopped:'已停止',paused:'暂停派工',skipped:'已跳过'};
-const roleColors={king:'#d9830d',worker:'#188664',review:'#8152d4',liaison:'#356bc4'};
+const roleColors={king:'#d9830d',router:'#427aa8',worker:'#188664',review:'#8152d4',liaison:'#356bc4'};
 const symbol={member:'person',link:'connect',chat:'message',change:'edit',activity:'pulse',status:'broadcast',error:'failed',stage:'layers',plan:'list',done:'check',stop:'stop',start:'start',child:'branch'};
 let S={root:'',bees:[],children:[],events:[],messages:[],runs:[],files:[],approvals:[],providers:{},positions:{},transfers:[]};
 const ui={target:'flow',selected:'',mode:'graph',feed:'events',right:'chat',scale:1,fit:true,x:0,y:0,folded:false,
@@ -59,17 +59,81 @@ function pathName(s){
 }
 const dot=(s='')=>`<i class="dot ${s}"></i>`;
 const chip=(text,cls='')=>`<span class="chip ${cls}">${h(text)}</span>`;
-const connectionLabel=info=>info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
+const connectionReady=info=>!!info?.available&&!info.loading&&(!info.configured||['responded','answered'].includes(info.probe?.status));
+const connectionLabel=info=>info?.probe?.status==='failed'?'上次检查失败':
+ info?.probe?.status==='answered'&&info.available?'上次调用成功':
+ info?.probe?.status==='responded'&&info.available?'服务已响应':info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
  info?.bound||info?.monitorBound?'等待启动':'待连接';
 const btn=(action,body,id='',css='',hint='',disabled=false)=>`<button data-act="${action}" data-id="${h(id)}" class="${css}"${hint?' title="'+h(hint)+'" aria-label="'+h(hint)+'"':''}${disabled?' disabled':''}>${body}</button>`;
 const ib=(a,icon,label,id='',extra='',size=16)=>btn(a,ico(icon,size),id,'icon '+extra,label);
 const badge=(b,size=15)=>`<span class="brandGlyph ${h(b.provider)}" style="--g:${size}px" title="${h(provider(b))}">${({codex:ico("terminal",size-1),cage:ico("hex",size-1),gravity:ico("layers",size-1),local:ico("terminal",size-1),dsh:ico("layers",size-1),peer:ico("connect",size-1)})[b.provider]}</span>`;
 const art=(b,motion=true)=>bee(b.role==='king'?-1:b.style, motion?activityOf(b).kind:'');
 const empty=(icon,txt,desc='')=>`<div class="empty">${ico(icon,22)}<strong>${h(txt)}</strong>${desc?'<span>'+h(desc)+'</span>':''}</div>`;
+const workspaceLocked=()=>!!(S.busy||S.configuring||S.preferences?.needsSetup);
+function workspaceOptions(){
+ const option=(action,icon,label,detail)=>btn(action,ico(icon,18)+
+   `<span>${label}…<small>${detail}</small></span>`,'','workspaceOption','',workspaceLocked());
+ return option('newWorkspace','folderadd','新建工作间','新建空文件夹，使用新团队')+
+   (S.root?option('reuse','branch','沿用当前蜂群','保留角色和模型，从只读新会话开始'):'')+
+   option('choose','folder','打开已有文件夹','已有工作间会保留原配置和对话');
+}
+function firstTaskSetup(lead){
+ const recover=(heading,reason,action,label,id='')=>`<div class="welcome onboardingHelp">
+   <div class="combArt">${art(lead||{role:'king'},false)}</div>
+   <h3>${h(heading)}</h3><p title="${h(reason)}">${h(reason)}</p>
+   <div class="starters">${btn(action,ico('sliders',15)+label,id,'soft','',workspaceLocked())}</div></div>`;
+ if(!lead||!lead.enabled)return recover('先启用一位主管','在蜂群设置中选择或添加 Supervisor。','team','蜂群设置');
+ const p=lead.provider,data=S.providers[p];
+ if(data?.loading)return recover('正在检查 '+provider(lead),'可以先填写任务目标。连接状态会自动更新。','links','查看连接');
+ if(lead.sourceDisabled)return recover('主管来源尚未接入','选择所需来源，也可以使用输入框上方的皇冠更换主管。','sources','选择接入的 Agent');
+ if(textSource(p)&&(!data?.available||lead.autoIssue||data?.probe?.status==='failed')){
+   const reason=data?.probe?.status==='failed'?'上次检索模型列表失败。检查本地服务和地址后重试，也可手动填写模型 ID。':
+     lead.autoIssue||data?.detail||'设置模型后即可派工。';
+   return recover('检查'+provider(lead),reason,'preferences','打开模型设置',p);
+ }
+ if(controlIssue(lead))return recover('连接主管 · '+provider(lead),lead.autoIssue||data?.detail||'选择来源，完成登录或绑定。','links','查看连接');
+ const crew=S.bees.filter(b=>['worker','review'].includes(b.role)&&b.enabled&&!b.sourceDisabled);
+ if(!crew.length)return recover('添加执行者或审查员','主管会拆分目标、核对成果并答复。至少需要一位 Worker 或 Reviewer 接手。','team','蜂群设置');
+ if(!crew.some(b=>!b.autoIssue&&(b.provider==='peer'?b.listening:S.providers[b.provider]?.available)))
+   return recover('组员尚未就绪','请先接通一位 Worker 或 Reviewer。简单问题也可以切到主管问答。','links','检查组员连接');
+ return '';
+}
+function workspaceWelcome(member){
+ const sel=S.root&&member;
+ if(S.root&&!sel&&supervised()&&isAuto()){
+   const setup=firstTaskSetup(currentLead());
+   if(setup)return setup;
+ }
+ const textOnly=S.root&&(sel?textSource(sel.provider):S.bees.filter(b=>b.enabled&&!b.sourceDisabled).every(b=>textSource(b.provider)));
+ const avatar=sel?art(sel):art(supervisor()||{role:'king'},false);
+ const title=!S.root?'从一个文件夹开始':sel?'与'+h(sel.name)+'单独沟通':'蜂群主对话';
+ const hint=!S.root?'在系统窗口中点“新建文件夹”，命名后选中它。也可以打开已有项目。':
+   textOnly?'当前成员只处理文字。请粘贴材料或描述目标，无法直接读取项目文件。':
+   sel?'下方消息只交给这位成员。组内转发会保留来源。':
+   supervised()?'在下方写出想做的项目和交付物，主管会分工并向你汇报。':
+   '工作间已打开，尚未发起任务。输入目标，或选择下方草稿开始。';
+ const actions=!S.root?
+   btn('newWorkspace',ico('folderadd')+'新建工作间','','primary','',workspaceLocked())+
+   btn('choose',ico('folder')+'打开已有文件夹','','soft','',workspaceLocked()):
+   (sel?'':btn('draft',ico('list',15)+'规划新项目','我想做一个新项目。请先帮我明确目标、交付物和验收标准，再列出第一版的实施步骤。暂不修改文件。','starter'))+
+   (textOnly?btn('draft',ico('file',15)+'分析材料','请阅读下方材料，提炼关键结论、证据和需要复核的部分。\n\n','starter'):
+   btn('draft',ico('file',15)+'梳理项目结构','请只读梳理当前项目的结构、主要入口和运行方式，标明需要核实的部分。','starter')+
+   btn('draft',ico('checkfile',15)+'审查本次变更','请审查当前工作区的变更，列出影响、风险和验证建议。不要改动文件。','starter'));
+ return `<div class="welcome">
+   <div class="combArt">${avatar}</div>
+   <h3>${title}</h3><p>${hint}</p>
+   <div class="starters${S.root?'':' workspaceStart'}">${actions}</div>
+ </div>`;
+}
 // A job's outcome and a member's current activity are different. Every live
 // surface, including the small portraits, uses the same snapshot projection.
 function activityOf(b){
  if(b.sourceDisabled)return {kind:'off',text:'未接入'};
+ if(b.managed&&b.owner&&b.status==='done'){
+  if(b.review==='pending')return {kind:'waiting',text:'待核验'};
+  if(b.review!=='approved')return {kind:'error',text:b.review==='rejected'?'已退回':'已中断'};
+  return {kind:'sleep',text:'已核验'};
+ }
  const watched=b.tracking||b.observing;
  const remote=watched&&b.remoteStatus;
  if(remote==='waiting')return {kind:'waiting',text:'等待中'};
@@ -88,7 +152,7 @@ function activityOf(b){
  if(b.provider==='peer')return {kind:'off',text:b.listening?'接收中':'已配对'};
  if(b.enabled===false)return {kind:'off',text:'未参与'};
  const engine=S.providers[b.provider];
- if(S.root&&engine?.available===false)return {kind:'waiting',text:connectionLabel(engine)};
+ if(S.root&&(engine?.available===false||engine?.probe?.status==='failed'))return {kind:'waiting',text:connectionLabel(engine)};
  if(!b.owner&&S.root&&b.session&&!remote&&(!engine||engine.loading&&!engine.available))
    return {kind:'unknown',text:'确认中'};
  // A closed status stream explicitly reports unknown after tracking is off.
@@ -177,11 +241,12 @@ const roleTag=b=>`<span class="role ${b.role}">${h(roles[b.role])}</span>`;
 function header(){
  platformLabels();
  const ps=onWindows()?providerKeys().map(p=>S.providers[p]).filter(Boolean):Object.values(S.providers);
- const ready=ps.filter(p=>p.available).length;
+ const ready=ps.filter(connectionReady).length;
+ const staged=ps.filter(p=>p.available&&p.configured&&!p.probe).length;
  const checking=ps.some(p=>p.loading);
  dom('folder',ico('folder',18)+`<span class="clip">${h(S.root?pathName(S.root):'选择工作间')}</span>`+ico('chevron',14));
  $('folder').title=onWindows()?(S.root||'打开文件夹')+' · Ctrl+O':S.root||'打开文件夹 · ⌘O';
- dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?ready+' / '+providerKeys().length+' 已就绪':'选择 Agent')}</span>${ico('sliders',16)}`);
+ dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?(staged?ready+' 就绪 · '+staged+' 已配置':ready+' / '+providerKeys().length+' 已就绪'):'选择 Agent')}</span>${ico('sliders',16)}`);
  $('links').title=onWindows()?'连接 Agent · 选择来源并检查运行状态':'派工通道 · '+desktopState().hint;
  dom('pin',ico('pin',17));
  $('pin').classList.toggle('on',!!S.pinned);
@@ -189,7 +254,7 @@ function header(){
  $('preferences').classList.toggle('on',privateRoom());
  $('preferences').title='个性化设置 · '+(onWindows()?'Ctrl+,':'⌘,')+(privateRoom()?' · 临时协作已开启':'');
  dom('theme',ico(S.theme==='system'?'contrast':S.theme==='dark'?'moon':'sun',17));
- dom('quotaFloat',ico('float',17)+'<span>额度悬浮窗</span>');
+ dom('quotaFloat',ico('float',17)+'<span>项目悬浮窗</span>');
  $('quotaFloat').classList.toggle('on',!!S.quotaVisible);
  $('quotaFloat').setAttribute('aria-pressed',String(!!S.quotaVisible));
  dom('sidebar',ico('panel',17));
@@ -220,7 +285,7 @@ function header(){
  $('members').hidden=ui.mode==='graph';
  const boardHint=onWindows()?
   (S.root?'双击空白处添加 · Ctrl+滚轮缩放':'按 Ctrl+O 选择项目文件夹'):
-  (S.root?'双击空白处添加 · 拖动蜜蜂调整位置':'选择或拖入项目文件夹');
+  (S.root?'双击空白处添加 · 左右拖动同级成员排序':'选择或拖入项目文件夹');
  dom('pipelineControls',S.busy?
   (live?btn('run',`<b>${flow.done}/${flow.total}</b><span class="stageText">${h(S.paused?'已暂停':stages[flow.stage]||'派工中')}</span><span class="barMeter"><i style="width:${100*flow.done/flow.total}%"></i></span>`,flow.id,'progress','查看任务和文件进度')+btn('pause',ico(S.paused?'start':'pause',14)+(S.paused?'继续':'暂停'),'','soft'):'')+
   btn('stop',ico('stop',14)+(S.stopping?'停止中':'停止'),'','soft warning','停止派工和本机等待',S.stopping)
@@ -249,14 +314,58 @@ const columns=(forGraph=false)=>Object.keys(roles).map(role=>({role,rows:S.bees.
  (!b.parent||(forGraph&&find(b.parent)?.role==='king')))})).filter(r=>r.rows.length);
 function memberList(){
  dom('members',columns().flatMap(col=>col.rows.flatMap(root=>branchRows(root).map(({b,depth,native})=>{
- const label=native?'Native Subagent':(depth?'Subagent · ':'')+roles[b.role];
+ const label=native?(b.managed?'工作台子智能体':'Native Subagent'):(depth?'Subagent · ':'')+roles[b.role];
  const who=native?S.children.indexOf(b):b.id;
  return `<div class="memberRow" style="padding-left:${12+Math.min(depth,5)*22}px">${btn(native?'child':'select',
    `<div class="miniBee">${native?ico('branch'):art(b)}</div><div class="memberName"><b class="clip">${h(b.name)}</b><small>${h(label)}</small></div><div class="memberDesc"><b class="clip">${h(native?b.text:provider(b)+' · '+labelOf(b))}</b><small class="clip">${h(native?'':b.duty||b.summary||'未设置额外分工')}</small></div>${status(b)}`,who,'memberMain')}${native?'':ib('beeMenu','dots','成员操作',b.id)}</div>`;
  }))).join(''));
 }
+// Keep monetary decimals as strings. Never round a small charge to zero or
+// count a cache read twice. The provider owns the reported token total.
+const activityCount=n=>Number.isSafeInteger(n)&&n>=0;
+const activityPrice=v=>typeof v==='string'&&/^\d+(?:\.\d+)?$/.test(v);
+const activityNumber=new Intl.NumberFormat('en-US');
+const activityScale=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:2});
+const activityAuthor=e=>e.actorName||(e.bee?title(e.bee):'工作间');
+function briefAmount(raw){
+ if(raw.length<=11)return raw;
+ const [whole,part='']=raw.split('.'),digits=whole+part,start=digits.search(/[1-9]/);
+ if(start===-1)return '0';
+ const significant=digits.slice(start).replace(/0+$/,'');
+ const head=significant.slice(0,4);
+ return (significant.length>4?'≈':'')+head[0]+(head.length>1?'.'+head.slice(1):'')+'e'+(whole.length-start-1);
+}
+function activityMeasure(m){
+ if(!m)return {label:'无独立计量',hint:'本地动作或旧版记录，无独立计量。'};
+ const running=m.status==='running',owner=m.owner===true,label=running?'本轮计量中':owner?'本轮结算':'同轮引用';
+ const total=activityCount(m.total)?activityNumber.format(m.total):'';
+ const value=total?m.total:activityCount(m.input)?m.input:m.output;
+ const prefix=(m.partial?'已知':'')+(total?'':activityCount(m.input)?'输入':'输出');
+ const count=n=>[prefix,n,'Token'].filter(Boolean).join(' ');
+ const exact=total||(activityCount(value)?activityNumber.format(value):'');
+ const token=exact?count(exact.length>12?'约 '+activityScale.format(value):exact):running?'Token 待回传':'Token 未提供';
+ const currency={USD:'$',CNY:'¥',EUR:'€'}[m.currency];
+ const basis=({reported:'上报',estimate:'估算',custom:'自订'})[m.basis]||'参考';
+ const valid=typeof currency==='string'&&activityPrice(m.cost)&&(m.costMax==null||activityPrice(m.costMax));
+ const range=valid&&m.costMax!=null;
+ const amount=valid?m.currency+' '+m.cost+(range?' – '+m.costMax:''):'';
+ const low=valid&&briefAmount(m.cost),high=range&&briefAmount(m.costMax);
+ const price=valid?basis+' '+currency+low+(range?low===high?'（区间）':'–'+high:''):running?'费用待回传':'费用未知';
+ const hint=[label,exact?count(exact):token,amount?basis+' '+amount:price,owner?'仅本条计入本轮':'同轮用量，不要累加'].join(' · ');
+ return {label,token,price,hint,amount,range,total,owner};
+}
+function activityRow(e){
+ const b=find(e.bee),name=activityAuthor(e),time=at(e.at);
+ const info=activityMeasure(e.meter);
+ const usage=`<span class="activityMeter"><span>${info.label}</span>${e.meter?
+  `<b>${h(info.token)}</b><span>${h(info.price)}</span>`:''}</span>`;
+ return btn('event',`<time>${time}</time><span class="activityOwner">${e.actorName?ico('branch',16):b?art(b,false):ico('hex',16)}<span class="clip">${h(name)}</span></span>
+   <span class="noteIcon ${h(e.kind)}">${ico(symbol[e.kind]||'pulse',15)}</span>
+   <span class="activityText clip">${h(e.text)}</span>${usage}${ico('next',14)}`,e.id,
+   'entry activityEntry'+(e.meter?' measured':''),[time,name,e.text,info.hint].join(' · '));
+}
 function headerFeed(){
- const eventRows=S.events.filter(x=>!ui.selected||x.bee===ui.selected||!x.bee);
+ const eventRows=S.events.filter(x=>!ui.selected||x.bee===ui.selected||x.owner===ui.selected||!x.bee);
  const transfers=(S.transfers||[]).filter(x=>!ui.selected||x.source===ui.selected||x.target===ui.selected);
  const groups=groupedRuns();
  const folders=[['events','pulse','动态',eventRows.length],['flow','flow','流转',transfers.length],['files','folder','文件变更',S.files.length],['runs','history','任务记录',groups.size]];
@@ -269,18 +378,13 @@ function headerFeed(){
  if(ui.folded)return;
  let rows='';
  if(ui.feed==='events'){
-  rows=eventRows.slice().reverse().map(e=>{
-   let b=find(e.bee);
-   return btn('event',`<time>${at(e.at)}</time><span class="activityOwner clip">${b?art(b,false):ico('hex',16)}${h(b?.name||'工作间')}</span>
-    <span class="noteIcon ${e.kind}">${ico(symbol[e.kind]||'pulse',15)}</span>
-    <span class="activityText clip">${h(e.text)}</span>${e.detail?ico('next',14):''}`,e.id,'entry');
-  }).join('');
+  rows=eventRows.slice().reverse().map(activityRow).join('');
   if(!rows&&S.root){
    rows=Object.entries(aliases).filter(([k])=>providerKeys().includes(k)).map(([p,name])=>{
     const info=S.providers[p]||{},wait=info.loading;
     return btn('links',`<span class="activityOwner">${badge({provider:p},17)}${name}</span>
       <span class="activityText clip">${h(wait?'正在检查连接…':info.detail||'等待检查')}</span>
-      <small>${dot(wait?'running':info.available?'done':'waiting')}${info.available&&!wait?'可派工':connectionLabel(info)}</small>`,'','entry providerEntry');
+      <small>${dot(wait?'running':connectionReady(info)?'done':'waiting')}${connectionReady(info)&&!wait&&!info.configured?'可派工':connectionLabel(info)}</small>`,'','entry providerEntry');
    }).join('');
   }
   if(!rows)rows=empty('pulse','尚无活动','打开工作间后会自动检查可用的 Agent。');

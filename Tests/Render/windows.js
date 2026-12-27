@@ -108,7 +108,7 @@ try{
  check(board.gesture?.moved&&!board.gesture.key,'middle drag moved a member');
  mouse('pointerup',180);
  check(!board.gesture&&!board.history.length,'pan changed the saved layout');
- key(face,'ArrowDown',{});
+ key(face,'ArrowRight',{});
  check(board.history.length===1&&sent.at(-1).action==='layout','keyboard move');
  key($('view'),'z');
  check(!board.history.length&&sent.at(-1).reset,'Ctrl+Z');

@@ -1,8 +1,8 @@
 import AppKit
 import WebKit
 
-// Run from the project root with a synthetic snapshot. A test is an async JS
-// function body. Throw or return false to fail, or return a short summary.
+// Keep render.html beside the executable. A test is an async JS function body.
+// Throw or return false to fail, or return a short summary.
 private func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("render: \(message.prefix(800))\n".utf8))
     exit(1)
@@ -10,9 +10,10 @@ private func fail(_ message: String) -> Never {
 
 @MainActor
 private final class Renderer: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    private let page = URL(fileURLWithPath: "build/render.html").standardizedFileURL
+    private let page = URL(fileURLWithPath: CommandLine.arguments[0])
+        .deletingLastPathComponent().appendingPathComponent("render.html")
     private let snapshot: Any
-    private let output: URL
+    private let output: URL?
     private let test: String?
     private let panel: NSPanel
     private var stage = "initializing WebKit"
@@ -23,14 +24,14 @@ private final class Renderer: NSObject, WKScriptMessageHandler, WKNavigationDele
         guard (5...6).contains(args.count),
               let width = Int(args[3]), width > 0,
               let height = Int(args[4]), height > 0 else {
-            fail("usage: render input.json output.png width height [test.js]")
+            fail("usage: render input.json output.png|- width height [test.js]")
         }
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: args[1]))
             snapshot = try JSONSerialization.jsonObject(with: data)
             test = args.count == 6 ? try String(contentsOfFile: args[5], encoding: .utf8) : nil
         } catch { fail("reading inputs: \(error.localizedDescription)") }
-        output = URL(fileURLWithPath: args[2])
+        output = args[2] == "-" ? nil : URL(fileURLWithPath: args[2])
         let rect = NSRect(x: 0, y: 0, width: width, height: height)
         panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
@@ -42,7 +43,7 @@ private final class Renderer: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     func start() async {
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { fail("timed out while \(self.stage)") }
-        guard FileManager.default.isReadableFile(atPath: page.path) else { fail("run python3 Tools/pack_web.py build/render.html first") }
+        guard FileManager.default.isReadableFile(atPath: page.path) else { fail("missing packed page at \(page.path)") }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let controller = config.userContentController
@@ -116,6 +117,7 @@ private final class Renderer: NSObject, WKScriptMessageHandler, WKNavigationDele
                     print(data.count > 512 ? "JS result omitted (too long)" : String(decoding: data, as: UTF8.self))
                 }
             }
+            guard let output else { exit(0) }
             stage = "capturing PNG"
             let image = try await web.takeSnapshot(configuration: nil)
             // snapshotWidth rounds odd widths down on Retina. Render at exactly

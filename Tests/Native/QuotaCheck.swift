@@ -62,6 +62,55 @@ private func checkNativeBalance() throws {
     print("PASS  Native DeepSeek balance, precision, status and local expiry")
 }
 
+@MainActor
+private func checkNativeProgress() throws {
+    func require(_ value: Bool, _ label: String) throws {
+        if !value { throw NSError(domain:"Progress", code:1, userInfo:[NSLocalizedDescriptionKey:label]) }
+    }
+    let view = QuotaSheet(frame:NSRect(x:0,y:0,width:224,height:308))
+    let name = "迭代工作间 · 长标题只显示项目名称且可查看完整状态"
+    var data: [String:Any] = ["name":name, "stage":"执行分工中", "tone":"active",
+        "done":2, "total":4, "working":2, "waiting":1, "assistants":1,
+        "detail":"2/4 回合 · 成员执行 2 · 助手执行 1 · 待处理 1"]
+    func show(_ packet: [String:Any]) -> QuotaReport {
+        let report = QuotaReport(packet)
+        view.update(report,resetScroll:false)
+        view.layoutSubtreeIfNeeded()
+        return report
+    }
+    func update() -> QuotaReport { show(["root":"/private-parent/旧目录", "projectProgress":data]) }
+    let initial = update()
+    let label = view.project.accessibilityLabel() ?? ""
+    try require(initial.progress?.roundFraction == 0.5 && label.contains(name) && label.contains("执行分工中") &&
+                label.contains("2/4 回合") && label.contains("助手执行 1") && !label.contains("private-parent"),
+                "project status and full accessible label without private path")
+    for (stage, tone) in [("已批准，待写入","waiting"), ("审批受阻","blocked"), ("已停止","stopped")] {
+        data = ["stage":stage,"tone":tone,"done":4,"total":4,"approved":2,"approvals":3,"detail":"4/4 回合 · 审批 2/3"]
+        let current = update()
+        let status = view.project.toolTip ?? ""
+        try require(current.progress?.roundFraction == 1 && current.progress?.tone.rawValue == tone &&
+                    status.contains(stage) && status.contains("审批 2/3") && !status.contains("已写入") &&
+                    !status.contains("已完成") && !status.contains(name), "rounds cannot imply approval or publication")
+    }
+    data = ["stage":"已写入项目","tone":"done","approved":3,"approvals":3,"files":2,
+            "detail":"审批 3/3 · 已写入 2 个文件"]
+    let published = update()
+    try require(published.progress?.files == 2 && view.project.toolTip?.contains("已写入 2 个文件") == true,
+                "published file count")
+    for invalid in [0,-1,1,2.5,true,NSNull()] as [Any] {
+        data = ["stage":"正在规划","tone":"active","done":2,"total":invalid]
+        try require(update().progress?.roundFraction == nil && view.project.toolTip?.contains("/") == false,
+                    "invalid or unknown total acquired a progress bar")
+    }
+    let legacy = show(["root":"/private-parent/旧目录"])
+    try require(legacy.progress == nil && view.project.isEnabled && view.project.toolTip?.contains("旧目录") == true &&
+                view.project.toolTip?.contains("正在规划") == false, "legacy snapshot retained stale progress")
+    let closed = show(["root":"","projectProgress":data])
+    try require(closed.progress == nil && !view.project.isEnabled && view.project.isHidden && view.project.toolTip == nil,
+                "closed workspace still exposes a project action")
+    print("PASS  Native project progress, round boundaries, approvals, publication and legacy state")
+}
+
 // Use our own test window hierarchy, without accessibility or screen recording.
 private extension AppDelegate {
     func checkDetachedQuota(_ source: String, js: (String, String) async throws -> Void) async throws {
@@ -69,6 +118,7 @@ private extension AppDelegate {
             if !value { throw NSError(domain:"Quota", code:1, userInfo:[NSLocalizedDescriptionKey:label]) }
         }
         try checkNativeBalance()
+        try checkNativeProgress()
         try await js("Quota event receiver", source)
         bridge.post(["action":"ready"])
         try await js("Three mock sources, opened via WebKit", "await quotaTest.ready(); await quotaTest.toggle(true);")
@@ -91,7 +141,8 @@ private extension AppDelegate {
             let png = rep.representation(using:.png, properties:[:])!
             try png.write(to:URL(fileURLWithPath:path).appendingPathComponent(name + ".png"))
         }
-        try require(p.alphaValue == 0 && !NSApp.isActive && quota.visible && p.isVisible, "panel isolation")
+        try require(p.alphaValue == 0 && !NSApp.isActive && quota.visible && p.isVisible && !p.isKeyWindow &&
+                    p.styleMask.contains(.nonactivatingPanel) && p.becomesKeyOnlyIfNeeded, "panel isolation")
         try require(p.title.hasPrefix("The Hivemind") && window.title.hasPrefix("The Hivemind"), "app branding")
         try require(p.level == .floating && p.isMovableByWindowBackground && p.styleMask.contains(.resizable),
                     "pinning, dragging or resize mask")
@@ -109,6 +160,9 @@ private extension AppDelegate {
         let meters: [[String:Any]] = zip(ag,[75,43,20,4]).map { ["name":$0.0,"percent":$0.1,"reset":now+12000] }
         let fake: [String:Any] = [
             "root":root,
+            "projectProgress":["name":"示例工作间 · 合作设计与交付验证", "stage":"执行分工中","tone":"active",
+                "done":2,"total":4,"working":2,"waiting":1,"assistants":1,
+                "detail":"2/4 回合 · 成员执行 2 · 助手执行 1 · 待处理 1"],
             "providers":[
                 "codex":["available":true, "limitAt":now*1000, "limitUntil":(now+180)*1000, "limits":[
                     ["name":"5 小时","percent":89,"reset":now+400],
@@ -117,7 +171,7 @@ private extension AppDelegate {
                 "cage":["available":true, "limits":[]],
                 "gravity":["available":true, "quotaAt":now*1000, "quotaSource":"离线测试", "limits":meters]
             ],
-            "bees":[["name":"审查员","usage":["context":915,"window":1000,"total":4567]],
+            "bees":[["name":"Reviewer1","usage":["context":915,"window":1000,"total":4567]],
                     ["name":"蜂王","usage":["total":10100]]]
         ]
         let report = QuotaReport(fake)
@@ -128,19 +182,28 @@ private extension AppDelegate {
         let originalTheme = theme
         setTheme("light")
         quota.update(fake)
-        p.setContentSize(NSSize(width:332,height:442))
+        p.setContentSize(NSSize(width:332,height:QuotaSheet.preferredHeight(for:report.valid(at:Date()))))
         sheet.layoutSubtreeIfNeeded()
         func checkHeader() throws {
             guard let container = sheet.superview else {
                 throw NSError(domain:"Quota", code:4, userInfo:[NSLocalizedDescriptionKey:"missing window frame"])
             }
-            let title = sheet.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "剩余额度" }
+            let title = sheet.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "进度与额度" }
             try require((title?.frame.maxX ?? .infinity) <= sheet.refresh.frame.minX &&
                         (title?.attributedStringValue.size().width ?? .infinity) <= (title?.bounds.width ?? 0),
                         "title must fit before its controls")
-            for button in [sheet.pin, sheet.compact, sheet.details, sheet.close, sheet.refresh] {
+            for button in [sheet.pin, sheet.compact, sheet.details, sheet.close, sheet.refresh, sheet.project] {
                 let point = button.convert(NSPoint(x:button.bounds.midX,y:button.bounds.midY), to:container.superview)
-                try require(container.hitTest(point) === button, "title-bar button must accept mouse clicks")
+                try require(container.hitTest(point) === button && button.acceptsFirstMouse(for:nil),
+                            "floating controls must accept the first click")
+            }
+            let visible = sheet.project.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+            try require(visible.contains { $0.stringValue == "执行分工中" } && visible.contains { $0.stringValue == "2/4 回合" },
+                        "visible stage and labelled rounds")
+            for (index, field) in visible.enumerated() {
+                try require(sheet.project.bounds.contains(field.frame) &&
+                            !visible.dropFirst(index+1).contains(where:{ $0.frame.intersects(field.frame) }),
+                            "overlapping project labels at \(sheet.bounds.size)")
             }
         }
         try checkHeader()
@@ -164,6 +227,11 @@ private extension AppDelegate {
                     (scroll?.documentView?.bounds.height ?? 0) > (scroll?.contentSize.height ?? 0), "compact scrolling")
         try checkHeader()
         try preview("quota-small")
+        p.setContentSize(NSSize(width:224,height:206))
+        sheet.layoutSubtreeIfNeeded()
+        try checkHeader()
+        try require((scroll?.contentSize.height ?? 0) >= 64, "minimum size hides first quota")
+        try preview("quota-minimum")
         p.setContentSize(NSSize(width:224,height:308))
         sheet.layoutSubtreeIfNeeded()
         try checkHeader()
@@ -183,20 +251,34 @@ private extension AppDelegate {
         try require(text(sheet).contains("0%") && text(sheet).contains("离线") && text(sheet).contains("检查中"),
                     "distinguish missing, loading, offline and exhausted")
         try require(!sheet.refresh.isEnabled, "disable duplicate request during account query")
-        try await Task.sleep(nanoseconds:400_000_000)
+        try await Task.sleep(nanoseconds:650_000_000)
         try require(text(sheet).contains("记录已过期") && !text(sheet).contains("0%") && requests == 1,
-                    "one-shot expiry must not query an account")
+                    "one-shot expiry (refreshes \(requests), expired \(text(sheet).contains("记录已过期")), zero \(text(sheet).contains("0%")))")
         quota.update(["root":root, "providers":["cage":["available":true, "limitUntil":deadline*1000,
             "limits":[["name":"5 小时","percent":100]]]]])
         sheet.close.performClick(nil)
         try await js("Expiration and close via native button", "await quotaTest.closed();")
         try require(!quota.visible && !p.isVisible && bridge.process.isRunning, "close panel alone")
-        try await js("Reopening an expired report refreshes once",
-                     "quotaTest.markRefresh(); await quotaTest.toggle(true); await quotaTest.refreshed();")
-        try await js("Fresh report reopens without a repeat refresh",
+        try await js("Reopen cached report without a connection check", "await quotaTest.toggle(true);")
+        try require(requests == 1 && text(sheet).contains("记录已过期") && !text(sheet).contains("0%"),
+                    "reopening an expired report queried an account or restored a stale amount")
+        let projectAction = quota.onProject
+        var visits = 0
+        quota.onProject = { visits += 1; projectAction?() }
+        sheet.project.performClick(nil)
+        quota.onProject = projectAction
+        try require(visits == 1 && requests == 1 && !p.isKeyWindow && !NSApp.isActive,
+                    "project callback without refresh or key-window change")
+        try await js("Native project action opens the main project conversation", """
+            if (!document.querySelector('#rightHead .active[data-id="chat"]') ||
+                document.getElementById('layout').classList.contains('noPanel') || ui.target !== 'flow') {
+                throw new Error('missing project conversation');
+            }
+            """)
+        try await js("Toggling visibility has no network side effects",
                      "await quotaTest.toggle(false); await quotaTest.toggle(true); await quotaTest.toggle(false);")
-        try require(requests == 2 && p === quota.panel && !quota.visible && !NSApp.isActive,
-                    "reuse the detached panel and the updated report")
+        try require(requests == 1 && p === quota.panel && !quota.visible && !NSApp.isActive,
+                    "reuse the detached panel without a repeat refresh")
     }
 }
 

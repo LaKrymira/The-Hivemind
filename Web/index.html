@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="markdown.css">
 <link rel="stylesheet" href="preferences.css">
 <link rel="stylesheet" href="sources.css">
+<link rel="stylesheet" href="workspace.css">
 </head>
 <body>
 <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs id="beeFrames"></defs></svg>
@@ -24,7 +25,7 @@
   <button id="links" data-act="links"></button>
   <div class="vr"></div>
   <button id="metricsSwitch" data-act="metricsMenu" class="icon" aria-label="用量与额度栏设置" title="用量与额度栏设置" aria-haspopup="true" aria-controls="instruments"></button>
-  <button id="quotaFloat" data-act="toggleQuota" title="显示或隐藏额度悬浮窗 · ⌘⇧U" aria-label="额度悬浮窗"></button>
+  <button id="quotaFloat" data-act="toggleQuota" title="显示或隐藏进度与额度悬浮窗 · ⌘⇧U" aria-label="进度与额度悬浮窗"></button>
   <button id="pin" data-act="pin" class="icon" aria-label="窗口置顶" title="窗口置顶"></button>
   <button id="preferences" data-act="preferences" class="icon" title="个性化设置 · ⌘," aria-label="个性化设置"></button>
   <button id="theme" data-act="theme" class="icon" aria-label="切换外观" title="切换外观"></button>
@@ -74,7 +75,7 @@
       <div id="sendbox">
         <div id="recipient"></div>
         <div id="followUp" hidden></div>
-        <textarea id="prompt" rows="3" maxlength="12000" placeholder="描述目标，交给 Supervisor 分工…" aria-label="任务或消息"></textarea>
+        <textarea id="prompt" rows="3" maxlength="12000" autocomplete="off" placeholder="描述目标，交给 Supervisor 分工…" aria-label="任务或消息"></textarea>
         <div class="composeFoot">
           <button id="attach" data-act="attach" class="icon" title="引用工作间中的变更文件"></button>
           <span id="kbd">⌘ ↵ 发送</span><div class="spacer"></div>
@@ -101,5 +102,6 @@
 <script src="models.js"></script>
 <script src="preferences.js"></script>
 <script src="sources.js"></script>
+<script src="drafts.js"></script>
 <script src="app.js"></script>
 </body></html>

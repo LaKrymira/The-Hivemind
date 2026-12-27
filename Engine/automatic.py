@@ -1,9 +1,15 @@
 """One user goal, one bounded plan and one public handoff in the current room."""
 import asyncio
 
+from assistants import assist
+from budget import Calls, block, limit_for
+
 from common import ROLE, check, clean, stamp, uid
 from delegation import parse_plan, planning_prompt, writable
 from handbook import model_hint
+from supervisor import SKILL_NAME, report
+from workload import Workload
+from governance import Batch, can_protect, hierarchical, require_protection
 
 
 WORK_DUTIES = {
@@ -27,8 +33,7 @@ def prompt_limit(member):
 def managed_prompt(member, task, phase):
     duty = {"plan": "你负责规划。严格按照本轮约定输出一个 JSON 对象，不要输出分析过程。",
             "work": WORK_DUTIES.get(member["role"], ""), "wrap": WRAP_DUTY}[phase]
-    write = phase == "work" and writable(member)
-    scope = "只有用户要求修改时，才允许在当前项目中修改任务必需的文件。" if write else "本轮只读，禁止改文件或系统设置。"
+    scope = "本轮只读，禁止改文件或系统设置。"
     if member["provider"] in ("local", "dsh"):
         scope += "只能处理收到的文字，不能访问文件或调用工具。不得声称亲自检查了项目。"
     return (
@@ -57,25 +62,69 @@ def _handoff(parts, limit):
     """Share each dependency's public result within the receiving provider's budget."""
     if not parts:
         return "", []
-    labels = [f'{member["name"]} · {step["id"]}（{step.get("deliverable", step["task"])[:160]}）\n'
-              for member, step, _ in parts]
-    share = (limit - sum(map(len, labels)) - 2 * len(parts)) // len(parts)
-    check(share >= 40, "任务描述过长，无法同时交付每个上游结果。请缩短目标。")
+    count = len(parts)
+    marker = "…（节选）"
+    check(all(step.get("status", "done") == "done" and isinstance(answer, str) and answer.strip()
+              for _, step, answer in parts), "上游未完成或没有可交接的公开结果。")
+
+    def shares(lengths, room):
+        # Satisfy short results first, dividing the remainder among longer ones.
+        # Restore the original dependency order when constructing the prompt.
+        sizes = [0] * count
+        for rank, i in enumerate(sorted(range(count), key=lengths.__getitem__)):
+            sizes[i] = min(lengths[i], room // (count - rank))
+            room -= sizes[i]
+        return sizes
+
+    # Always identify each step. Keep the full name for fixed pipelines where
+    # several members can have the same role as their step ID.
+    ids = [step["id"] for _, step, _ in parts]
+    name_lengths = [len(member["name"]) for member, _, _ in parts]
+    lengths = [len(answer) for _, _, answer in parts]
+    room = limit - 2 * (count - 1) - sum(len(ident) + len(" · \n") for ident in ids)
+    minimum = sum(min(size, 40) for size in lengths)
+    names_needed = sum(name_lengths)
+    if len(set(ids)) == count:
+        names_needed = sum(min(size, 6) for size in name_lengths)
+    check(room >= minimum + names_needed, "任务描述过长，无法同时交付每个上游结果。请缩短目标。")
+    widths = shares(name_lengths, room - minimum)
+    room -= sum(widths)
+    sizes = shares(lengths, room)
+    # Task descriptions repeat the plan and must never displace actual evidence.
+    spare = room - sum(sizes)
+    notes = [" ".join((step.get("deliverable") or step.get("task", "")).splitlines())
+             for _, step, _ in parts] if spare else [""] * count
+    captions = shares([min(len(note), 160) + 2 if note else 0 for note in notes], spare)
+
     context, spans = "", []
-    for label, (owner, _, answer) in zip(labels, parts):
-        context += label
+    for i, (owner, step, answer) in enumerate(parts):
+        name, width = owner["name"], widths[i]
+        if width < len(name):
+            name = name[:width-3] + "…" + name[-2:]
+        label = f'{name} · {step["id"]}'
+        note, cap = notes[i], captions[i]
+        if len(note) + 2 <= cap:
+            label += f"（{note}）"
+        elif cap >= 6:
+            label += f"（{note[:cap-3]}…）"
+        context += ("\n\n" if i else "") + label + "\n"
         pos = len(context)
-        clipped = len(answer) > share
-        context += answer[:share-5] + "…（节选）" if clipped else answer
-        spans.append((owner, pos, len(context) - (5 if clipped else 0), answer))
-        context += "\n\n"
+        clipped = sizes[i] < len(answer)
+        excerpt = answer[:sizes[i]-len(marker)] if clipped else answer
+        check(excerpt.strip(), "上游结果节选为空，请缩短目标。")
+        context += excerpt
+        # Canvas verifies whole file references against the original answer.
+        spans.append((owner, pos, len(context), answer))
+        if clipped:
+            context += marker
     return context, spans
 
 
 class Automatic:
     def pipeline_rows(self, rows):
         """Exclude incompatible branches without reparenting children or changing the saved roster."""
-        excluded = {i for i, b in rows.items() if b["role"] != "king" and (
+        # A Router replaces the planning pass only in automatic dispatch.
+        excluded = {i for i, b in rows.items() if b["role"] == "router" or b["role"] != "king" and (
                     not self.selected_member(b) or self.private_mode and
                     (b["provider"] in ("gravity", "peer") or b.get("attached")))}
         if not excluded:
@@ -178,35 +227,78 @@ class Automatic:
                 profiles[i]["lastContext"] = f'{usage["context"]}/{usage["window"]}'
             if i in temporary:
                 profiles[i]["sessionMode"] = "临时，只接收本步资料"
+        teamwork = request.get("teamwork", "balanced")
+        share = request.get("shareFollow", False)
+        check(type(share) is bool and (not share or previous),
+              "请重新确认本轮可分享的上次任务。")
         required = request.get("intent", "")
-        plan = planning_prompt(text, lead, rows, profiles=profiles, required=required,
-                               supervised=self.supervisor_only)
+        limit = limit_for(request.get("callLimit", 0))
+        helper_limit = request.get("helperLimit", 0)
+        check(type(helper_limit) is int and 0 <= helper_limit <= 16, "每轮允许 0 到 16 个临时子智能体。")
+        planner = next((b for b in rows.values() if b["role"] == "router"), lead)
+        router = planner["id"] if planner is not lead else ""
+        routed = bool(router or helper_limit)
+        supervised = self.supervisor_only or routed
+        if required == "edit" or routed:
+            require_protection(rows, lead)
+        if helper_limit:
+            check(any(b["role"] == "worker" for b in rows.values()), "请先选择一位 Worker 使用助手。")
+        protects = (can_protect(rows, lead) and (
+            routed or (required != "deliver" and any(writable(b) for b in rows.values())) or
+            hierarchical(rows, owner, rows)))
+        if protects:
+            for profile in profiles.values():
+                profile.pop("lastContext", None)
+                profile["sessionMode"] = "隔离临时，只读"
+        plan = planning_prompt(text, lead, rows, profiles=profiles, required=required, router=bool(router),
+                               helper_limit=helper_limit, supervised=supervised, teamwork=teamwork,
+                               call_limit=request.get("callLimit", 0))
         history = _prior(previous)
+        # A separate planner is not entitled to a previous conversation unless
+        # this follow-up explicitly shares the short excerpt with the team.
+        prior = history if not router or share else ""
         # Check that the goal and prior excerpt fit before creating any record.
         briefs = self._read_briefs(rows)
-        self._prompt(lead, plan + history, "", False, phase="plan", briefs=briefs)
+        self._prompt(planner, plan + prior, "", False, phase="plan", briefs=briefs)
         self.briefs = briefs
         rid = uid()
         msg = self.message("user", "flow", text, run=rid, stage="goal")
         run = dict(id=rid, text=clean(text, 12000), message=msg["id"], mode="auto", leader=owner,
                    thread=(previous.get("thread") or previous["id"]) if previous else rid,
                    follow=previous["id"] if previous else "", **sessions, steps=[], plan="",
-                   requestedIntent=required, intent="", blocker="", supervised=self.supervisor_only,
+                   requestedIntent=required, intent="", blocker="", supervised=supervised,
+                   eligible={i:dict(name=m["name"], role=m["role"]) for i,m in rows.items() if i not in (owner, router)},
+                   teamwork=teamwork, shareFollow=share, skill=SKILL_NAME if lead["role"] == "king" else "",
+                   trimInternal=self.preferences["trimInternal"],
                    start=stamp(), end=0, status="running", stage="plan", summary="", changes=[],
                    done=0, total=1, tasks={}, participants={owner:_participant(lead)})
+        if routed:
+            run.update(router=router, helperLimit=helper_limit, assistants=[])
+            if router:
+                run["participants"][router] = _participant(planner)
+        if protects:
+            run.update(protected=True, primary="", temporary=list(rows))
+        self.admission = Calls(run, rows, self.root, limit, request.get("callLimit", 0))
         self.pipeline = run
+        self.workload = Workload(run)
         self.state["runs"].insert(0, run)
         del self.state["runs"][24:]
         self._start(self._automatic(run, text, lead, rows, plan, history), "flow")
 
     def _materials(self, parts, recipient, prompt, phase):
-        room = prompt_limit(recipient) - len(self._prompt(recipient, prompt, "", False, phase=phase)) - 60
-        return _handoff(parts, min(14000, room))
+        if not parts:
+            return "", []
+        room = prompt_limit(recipient) - len(self._prompt(recipient, prompt, "", False, phase=phase))
+        # Match Workflow._prompt's context gate and reserved space for the header.
+        return _handoff(parts, min(14000, room - 24) if room > 60 else 0)
 
     async def _automatic(self, run, text, lead, rows, plan, history):
         owner, rid = lead["id"], run["id"]
+        planner = rows[run.get("router") or owner]
+        planner_id = planner["id"]
         people, results = run["participants"], {}
         completed = {}
+        batch = None
 
         def evidence(steps, recipient, prompt, phase):
             parts = [(rows[s["member"]], s, results[s["id"]]) for s in steps]
@@ -216,11 +308,12 @@ class Automatic:
             ident = s["member"]
             member = rows[ident]
             try:
-                for dep in s["after"]:
+                requires = batch.wait_for(s) if batch else s["after"]
+                for dep in requires:
                     await completed[dep].wait()
                 if self.stopping:
                     raise asyncio.CancelledError
-                if any(key not in results for key in s["after"]):
+                if any(key not in results for key in requires):
                     s.update(status="skipped", end=stamp(), note="上游未完成，未派发")
                     if people[ident]["status"] == "waiting":
                         people[ident].update(status="skipped", end=s["end"], note=s["note"])
@@ -238,10 +331,30 @@ class Automatic:
                 prompt = (f'用户目标：\n{text}\n本步分工（{s["id"]}）：\n{s["task"]}{output}'
                           "\n只完成本步，需要的上游结果在相关资料中。")
                 upstream = [steps_by_id[key] for key in s["after"]]
+                if (run["teamwork"] == "shared" and not s.get("deliverable")
+                        and member["role"] in ("worker", "review") and upstream):
+                    prompt += "\n对照目标独立验收收到的产物，列出证据和未验证项。"
+                if run["shareFollow"] and ident != owner:
+                    prompt += history
                 context, spans = evidence(upstream, member, prompt, "work")
+                if s.get("helpers"):
+                    briefing = await assist(self, run, member, s, context)
+                    if briefing:
+                        if not s["write"]:
+                            # Never truncate a parent-ratified evidence packet.
+                            size = len(self._prompt(member, prompt, "", False, phase="work"))
+                            check(size + len(context) + len(briefing) + 60 <= prompt_limit(member),
+                                  "核验后的完整资料超出模型上限，请缩小分工范围。")
+                        context += briefing
+                packet = None
+                if batch:
+                    if s["write"]:
+                        packet = batch.proposal(member, prompt, context, s)
+                    elif member["role"] == "review":
+                        packet = await batch.inspect(member, s["task"], s)
                 response = await self._turn(member, prompt, context, upstream=spans,
-                                            assigned_by=owner if ident != owner else "",
-                                            phase="work", detail=s)
+                                            assigned_by=planner_id if ident != planner_id else "",
+                                            phase="work", detail=s, packet=packet)
                 results[s["id"]] = response
                 if member["provider"] != "peer":
                     self.message(ident, "flow", response, run=rid, step=s["id"], stage="work",
@@ -250,6 +363,7 @@ class Automatic:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                block(run)
                 reason = clean(exc, 480) or "本步未完成"
                 s.update(status="error", end=stamp(), note=reason)
                 people[ident].update(status="error", end=s["end"], note=reason)
@@ -259,40 +373,56 @@ class Automatic:
                 self.changed()
 
         try:
-            self.record("plan", lead["name"] + " 正在拆解任务", owner, text)
-            raw = await self._turn(lead, plan + history, "", phase="plan")
+            self.record("plan", planner["name"] + " 正在拆解任务", planner_id, text)
+            prior = history if not run.get("router") or run["shareFollow"] else ""
+            raw = await self._turn(planner, plan + prior, "", phase="plan")
             try:
                 parsed = parse_plan(raw, lead, rows, required=run["requestedIntent"],
-                                    supervised=run["supervised"])
+                                    supervised=run["supervised"], teamwork=run["teamwork"],
+                                    router=bool(run.get("router")), helper_limit=run.get("helperLimit", 0))
             except ValueError as exc:
                 reason = "未派出子任务。" + str(exc)
-                self.live(owner).update(status="error", summary=reason)
-                people[owner].update(status="error", note=reason)
+                self.live(planner_id).update(status="error", summary=reason)
+                people[planner_id].update(status="error", note=reason)
                 raise ValueError(reason) from None
             run.update(intent=parsed.get("intent", ""), blocker=clean(parsed.get("blocker"), 320))
             steps = run["steps"] = parsed["tasks"]
             for s in steps:
+                s.update(status="waiting", start=0, end=0)
                 s["task"] = clean(s["task"], 1500)
                 if "deliverable" in s:
                     s["deliverable"] = clean(s["deliverable"], 320)
-                # Legacy plans predate explicit output requirements. Keep their
-                # existing access. New plans write only on named edit steps.
-                s["write"] = writable(rows[s["member"]]) and (
-                    not run["intent"] or (run["intent"] == "edit" and "deliverable" in s))
+                # A legacy untyped plan is never evidence of a file-change request.
+                s["write"] = (run["intent"] == "edit" and "deliverable" in s
+                              and writable(rows[s["member"]]))
+            authors = [s["member"] for s in steps if s["write"]]
+            owners = [s["member"] for s in steps if s["member"] != owner]
+            if authors:
+                require_protection(rows, lead)
+                check(run.get("protected"), "未启用隔离提案，不能修改文件。")
+                batch = Batch(self, run, rows, owner, authors)
+            elif lead["role"] == "king" and hierarchical(rows, owner, owners):
+                require_protection(rows, lead)
+                batch = Batch(self, run, rows, owner, owners, text_only=True)
+            if batch:
+                for gate, _, _ in batch.routes:
+                    people.setdefault(gate, _participant(rows[gate]))
             steps_by_id = {s["id"]: s for s in steps}
             run.update(plan=clean(parsed["summary"], 320), done=1, total=len(steps)+2 if steps else 1)
-            self.live(owner)["summary"] = people[owner]["note"] = run["plan"]
+            self.admission.reserve(batch)
+            self.live(planner_id)["summary"] = people[planner_id]["note"] = run["plan"]
             for s in steps:
                 b = rows[s["member"]]
-                s.update(status="waiting", start=0, end=0)
                 completed[s["id"]] = asyncio.Event()
                 p = people.setdefault(b["id"], _participant(b))
                 p["assignment"] = (p.get("assignment","") + "\n" + s["task"]).strip()[:1500]
                 if b["id"] != owner:
                     self.live(b["id"]).update(status="waiting", summary="等待派工", start=0, end=0, stream="")
+            self.workload.plan()
             if steps:
                 run["stage"] = "work"
-                self.record("stage", f'{lead["name"]} 已分派 {len(steps)} 步', owner, run["plan"])
+                self.record("stage", f'{planner["name"]} 已分派 {len(steps)} 步', planner_id, run["plan"],
+                            turn=self.live(planner_id)["turn"])
                 self.changed()
                 await self._parallel(do_step(s) for s in steps)
                 failed = [f'{rows[s["member"]]["name"]} · {s["id"]} · {s["note"]}'
@@ -302,11 +432,27 @@ class Automatic:
                 await self.gate.wait()
                 if self.stopping:
                     raise asyncio.CancelledError
-                run["stage"] = "wrap"
-                self.record("stage", lead["name"] + " 正在汇总交付", owner)
-                prompt = f"用户目标：\n{text}\n已完成的计划：\n{run['plan']}" + history
-                context, spans = evidence(steps, lead, prompt, "wrap")
-                answer = await self._turn(lead, prompt, context, phase="wrap", upstream=spans)
+                if batch:
+                    texts = None
+                    if batch.text:
+                        texts = {i:[results[s["id"]] for s in steps if s["member"] == i]
+                                 for i in batch.authors}
+                    answer = await batch.finish(texts)
+                else:
+                    run["stage"] = "wrap"
+                    self.record("stage", lead["name"] + " 正在汇总交付", owner)
+                    prompt = f"用户目标：\n{text}\n已完成的计划：\n{run['plan']}" + history
+                    prompt += report(run)
+                    context, spans = evidence(steps, lead, prompt, "wrap")
+                    answer = await self._turn(lead, prompt, context, phase="wrap", upstream=spans)
+                    run["done"] += 1
+            elif run.get("router"):
+                # Never publish a planner's draft under the Supervisor's name.
+                check(run["intent"] == "blocked", "Router 未交付有效分工。")
+                run.update(stage="wrap", total=2)
+                reason = "本轮未执行。请说明受阻原因和仍缺少的条件。\n" + run["blocker"]
+                self.transfer("handoff", planner_id, owner, phase="sent", run=rid)
+                answer = await self._turn(lead, text + history, reason, phase="wrap")
                 run["done"] += 1
             else:
                 answer = parsed["answer"]
@@ -317,7 +463,8 @@ class Automatic:
             if run["blocker"]:
                 self.record("status", lead["name"] + " 报告受阻", owner, run["blocker"])
             else:
-                self.record("done", lead["name"] + (" 已汇总" if steps else " 已回复"), owner, answer)
+                self.record("done", lead["name"] + (" 已汇总" if steps else " 已回复"), owner, answer,
+                            turn=self.live(owner).get("turn", ""))
         except asyncio.CancelledError:
             run.update(status="stopped", summary="已停止后续派工，外部客户端可能仍在运行。")
             raise

@@ -5,6 +5,7 @@ import platform
 import plistlib
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,8 +35,25 @@ def compile_test(stage, bundle_id):
     # controller. Test the native version, cache and UI without external I/O.
     with (engine / 'updates.py').open('a', encoding='utf8') as fixture:
         fixture.write("""
+import hashlib
+import io
+import packages
+import zipfile
+def fixture_archive():
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("The Hivemind.app/Contents/Info.plist", "local verification only")
+    return stream.getvalue()
+
+_fixture = fixture_archive()
+def _offline_package(item, cancel):
+    yield _fixture
+packages._chunks = _offline_package
+
 async def read_github(etag):
-    return ("9.8.8" if etag else "9.8.7"), '"native-fixture"'
+    version = "9.8.8" if etag else "9.8.7"
+    return version, '"native-fixture"', dict(name=f"The-Hivemind-{version}-macos-arm64.zip",
+        size=len(_fixture), sha256=hashlib.sha256(_fixture).hexdigest())
 """)
     shutil.copytree(ROOT / 'Engine' / 'Handbook', engine / 'Handbook')
     # Build the disposable package from scratch. Never include the real providers.
@@ -105,8 +123,9 @@ def run(stage):
                SWARM_STUDIO_HOME=str(home), SWARM_NATIVE_DIR=str(stage),
                SWARM_QUOTA_ONLY='1' if '--quota-only' in sys.argv else '0')
     if '--quota-preview' in sys.argv:
-        target = ROOT / 'build' / ('native-test-' + secrets.token_hex(5))
-        target.mkdir(mode=0o700)
+        output = Path(os.environ.get('SWARM_SCREENSHOTS_DIR') or tempfile.gettempdir()).resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        target = tempfile.mkdtemp(prefix='native-preview-', dir=output)
         env['SWARM_QUOTA_PREVIEW'] = str(target)
         print('Panel previews:', target, flush=True)
     try:
@@ -129,10 +148,14 @@ def run(stage):
 if __name__ == '__main__':
     if platform.system() != 'Darwin' or sys.version_info < (3, 11):
         raise SystemExit('Requires macOS and Python 3.11+')
-    (ROOT / 'build').mkdir(exist_ok=True)
-    # Use a private, short socket path even when the source folder is deeply nested.
-    stage = Path(tempfile.mkdtemp(prefix='native-test-swarm-', dir='/tmp')).resolve()
-    try:
-        run(stage)
-    finally:
-        shutil.rmtree(stage)
+
+    # Unwind subprocess.run and the private stage on terminal or CI cancellation.
+    def cancelled(signum, frame):
+        raise SystemExit(128 + signum)
+
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, cancelled)
+    # The standalone check also needs a short path for its Unix socket.
+    parent = os.environ.get('SWARM_VERIFY_DIR') or '/tmp'
+    with tempfile.TemporaryDirectory(prefix='native-test-swarm-', dir=parent) as stage:
+        run(Path(stage).resolve())

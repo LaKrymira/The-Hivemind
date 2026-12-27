@@ -1,0 +1,85 @@
+// Offline activity receipts. A single turn can have several timeline rows.
+const check=(ok,why)=>{if(!ok)throw new Error(why)};
+const q=sel=>document.querySelector(sel),all=sel=>[...document.querySelectorAll(sel)];
+const click=sel=>{const el=q(sel);check(el&&!el.disabled&&el.getClientRects().length,'Missing '+sel);el.click()};
+const fits=sel=>all(sel).forEach(n=>check(n.scrollWidth<=n.clientWidth+1,'Overflow '+sel+' '+n.className));
+const doc=structuredClone(S),[chief,worker]=doc.bees;
+doc.theme=innerWidth<1000?'dark':'light';
+const now=new Date().setHours(10,26,16,0);
+const make=(id,text,meter,bee=worker.id)=>({id,at:now,bee,kind:'done',text,meter});
+const paid={turn:'turn-one',provider:'codex',model:'test-model',status:'done',input:1200,cached:300,output:120,total:1320,
+ cost:'0.000013',currency:'USD',basis:'reported',rateDate:'2026-12-27',note:'服务端参考价 <img src="x">'};
+const start=make('start','开始复核键盘导航',paid),end=make('end','已完成键盘导航复核',{...paid,owner:true});
+const local=make('local','已打开工作间',undefined,'');
+doc.events=[local,start,end];
+const push=()=>window.receive(structuredClone(doc));
+const row=id=>'#rows [data-act=event][data-id="'+id+'"]',read=id=>q(row(id)).textContent;
+const sheet=()=>$('modalContent').textContent;
+push();
+check(read('local').includes('无独立计量')&&!read('local').includes('$'),'Local action charged');
+check(read('start').includes('同轮')&&read('end').includes('结算'),'Repeated shared cost');
+for(const id of ['start','end']){
+ check(read(id).includes('1,320 Token')&&read(id).includes('$0.000013'),'Lost small cost '+id);
+ check(q(row(id)).getAttribute('aria-label')?.includes('0.000013'),'No accessible price');
+}
+click(row('start'));
+check(['同轮','不要累加','1,320','1,200','120','300','USD','0.000013','上游报告','实际扣款','test-model',paid.note].every(s=>sheet().includes(s)),'Incomplete receipt');
+check(!q('#modalContent img'),'Unescaped note');dismiss();
+click(row('local'));
+check(sheet().includes('本地')&&sheet().includes('无独立计量')&&!sheet().includes('$0'),'Missing local explanation');dismiss();
+fits('#rows,.activityEntry,.activityMeter');
+const live=make('live','正在收集验证结果',{turn:'live-1',status:'running',provider:'dsh'});
+doc.events.push(live);push();
+check(read('live').includes('计量中')&&read('live').includes('待回传')&&!read('live').includes('0 Token'),'Pending totals invented');
+click(row('live'));
+const content=$('modalContent'),focus=document.activeElement;
+check(content&&sheet().includes('进行中'),'Missing live sheet');
+Object.assign(live.meter,{status:'done',input:20,output:5,total:25,cost:'0.000013',costMax:'0.000026',currency:'CNY',basis:'estimate',
+ owner:true,note:'缓存明细未返回，按上下限估算。',rateDate:'2026-12-27'});
+push();
+check(document.activeElement===focus&&$('modalContent')===content,'Reopened the live sheet');
+check(['本轮结算','估算区间','0.000013','0.000026','CNY','2026-12-27',live.meter.note].every(s=>sheet().includes(s)),'Stale range details');
+check(read('live').includes('¥0.000013–0.000026')&&read('live').includes('25 Token'),'Range lost in timeline');
+fits('#modalContent,.eventReceipt,.eventReceipt dd');
+dismiss();
+const zero=make('zero','已收到空用量回执',{...paid,turn:'real-zero',owner:true,total:0,input:0,cached:0,output:0,cost:'0',currency:'EUR',basis:'custom'});
+const missing=make('missing','服务中断',{turn:'unknown',provider:'local',owner:true,status:'stopped',note:'未收到可用的计量回执。'});
+const partial=make('partial','部分步骤未返回',{turn:'partial',status:'error',provider:'dsh',input:127,output:25,total:152,partial:true,owner:true});
+const inputOnly=make('input','仅收到输入计数',{turn:'input',status:'error',provider:'cage',owner:true,input:37,cacheWrite:9,partial:true});
+const huge=make('huge','异常长计量'.repeat(50),{...paid,turn:'live-2'.repeat(30),model:'model-'.repeat(35),owner:true,total:9007199254740991,
+ cost:'0.000000000000000000000000013',costMax:'0.000000000000000000000000026',basis:'estimate'},chief.id);
+chief.name='设计与验收团队'.repeat(25);
+doc.events.push(zero,missing,partial,huge,inputOnly);
+push();
+check(read('zero').includes('0 Token')&&read('zero').includes('€0')&&read('zero').includes('自订'),'Real zero lost');
+click(row('zero'));check(sheet().includes('自订单价')&&sheet().includes('EUR 0'),'Custom price mislabeled');dismiss();
+check(read('partial').includes('已知 152 Token')&&read('partial').includes('费用未知'),'Incomplete sample shown as total');
+check(read('input').includes('已知输入 37 Token')&&q(row('partial')).getAttribute('aria-label').includes('已知'),'Unlabeled partial count');
+click(row('input'));
+check(sheet().includes('缓存写入')&&sheet().includes('9')&&sheet().includes('未提供'),'Missing cache-write or unknown counts');
+dismiss();
+check(read('missing').includes('Token 未提供')&&read('missing').includes('费用未知'),'Unknown treated as zero');
+click(row('missing'));check(sheet().includes('已停止')&&sheet().includes(missing.meter.note),'Missing interruption details');dismiss();
+fits('#rows,.activityEntry,.activityMeter,.activityMeter>*');
+click(row('huge'));
+check([huge.meter.model,'9,007,199,254,740,991',huge.meter.cost,huge.meter.costMax].every(s=>sheet().includes(s)),'Truncated exact values');
+check(sheet().includes(huge.text),'Long action label was clipped');
+fits('#dialogTitle,#modalContent,.eventReceipt,.eventReceipt dd,.eventSource');
+dismiss();
+const prompt='尚未发送的工作草稿';
+$('prompt').value=prompt;sendState();
+click(row('live'));click('#overlay [data-act=preferences][data-id=rates]');
+check(ui.dialog==='preferences'&&q('#prefPanel-rates')&&$('prompt').value===prompt,'Missing preferences or lost draft');
+dismiss();
+const helper={...make('helper','助手完成核验',{...paid,owner:true,turn:'temporary-turn'},'retired-helper'),
+ actorName:'临时助手 <img src="x">',owner:worker.id};
+doc.events.push(helper);push();
+selectMember(worker.id);
+check(q(row('helper'))?.textContent.includes(helper.actorName)&&!q(row('helper')+' img'),'Temporary owner lost its assistant receipt');
+click(row('helper'));
+check(sheet().includes(helper.actorName)&&sheet().includes(worker.name)&&!q('#modalContent img'),'Assistant attribution missing in details');
+doc.events.pop();push();
+check(sheet().includes('移出最近记录'),'Stale reading still appears current');
+dismiss();selectMember();
+doc.events=[local,start,end,live];push();
+return {activity:true,width:innerWidth,partial:true,range:true,precision:true,refresh:true,rates:true};

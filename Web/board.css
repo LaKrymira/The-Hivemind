@@ -39,7 +39,7 @@
 #switch button{min-width:65px;border-radius:8px;padding:5px 10px}
 #team{width:32px;height:32px;border:1px solid var(--line);border-radius:10px;background:var(--glass);box-shadow:0 1px 2px #45330c08}
 #team:hover{color:var(--ink);border-color:var(--soft)}
-#view{outline:none;flex:1;min-height:0;overscroll-behavior:none}
+#view{outline:none;flex:1;min-height:0;overscroll-behavior:none;overflow:clip}
 #view:focus-visible{box-shadow:inset 0 0 0 2px #e7b24355}
 #view.dragging,#view.dragging *{cursor:grabbing!important}
 #graph,#cast,#wires,#traffic{transform-origin:0 0;position:absolute;left:0;top:0;overflow:visible}
@@ -47,13 +47,25 @@
 #wires,#traffic{pointer-events:none}
 #traffic{z-index:9}
 #wires path{stroke-linejoin:round;stroke-linecap:round;fill:none}
-#wires .step{--edge:color-mix(in srgb,var(--wire) 48%,var(--soft))}
-#wires .step .route{stroke:var(--edge);stroke-width:1.7;stroke-dasharray:5 7;opacity:.8}
-#wires .pointer{stroke:var(--edge);stroke-width:2.25}
-#wires .access .route{stroke:color-mix(in srgb,var(--soft) 76%,var(--dots));stroke-width:1.6;stroke-dasharray:1.4 6.5}
-#wires .branch .route{stroke:color-mix(in srgb,var(--wire) 55%,var(--dots));stroke-width:1.75;stroke-dasharray:3 5}
-#wires .picked .route,#wires .active .route{stroke:color-mix(in srgb,var(--wire) 75%,var(--dots));stroke-width:2.2}
-#wires .active .route{animation:dash 3.8s linear}
+#wires g{--edge:color-mix(in srgb,var(--wire) 24%,var(--soft))}
+#wires .route{stroke:var(--edge);stroke-width:1.8}
+#wires .pointer{stroke:var(--edge);stroke-width:2.45}
+#wires .publish{--edge:var(--gold)}
+#wires .publish .route{stroke-width:2.2}
+#wires .picked,#wires .active{--edge:color-mix(in srgb,var(--wire) 74%,var(--soft))}
+#wires .picked .route{stroke-width:2.9}
+#wires .active .route{animation:dash 3.8s linear;stroke-dasharray:6 6}
+#wires .publish[data-review]:not([data-review=""]){--edge:var(--reviewColor)}
+#wires .publish.textOnly .route{stroke:var(--soft);stroke-dasharray:4 6}
+#wires .publish:is([data-review="pending"],[data-review="reviewing"],[data-review="blocked"],[data-review="rejected"]) .route{stroke-dasharray:4 6}
+#wires .publish.textOnly .pointer{display:none}
+#graph [data-review="approved"],#graph [data-review="published"]{--reviewColor:var(--link)}
+#graph [data-review="pending"],#graph [data-review="reviewing"]{--reviewColor:var(--tone)}
+#graph [data-review="rejected"],#graph [data-review="blocked"]{--reviewColor:var(--red)}
+#graph .reviewNote{color:var(--reviewColor);font-size:12px;font-weight:600;text-align:center}
+#graph .reviewNote+.job{display:none}
+#graph .face:not([data-move]){cursor:pointer}
+#graph .swapTarget .plate{border-color:var(--gold);box-shadow:0 0 0 3px var(--honeyBg)}
 @keyframes dash{to{stroke-dashoffset:-48}}
 .station{position:absolute;left:0;top:0;width:192px;height:154px;max-width:none;isolation:isolate;pointer-events:none;z-index:1}
 .station.hub{width:162px;height:132px}
@@ -186,13 +198,9 @@
 :is(.parcel,.transferLine,.pulseWire).disk{--accent:var(--muted)}
 #wires .pulseWire{stroke:var(--accent);stroke-width:2.4;stroke-dasharray:4 6;animation:ink 1.1s linear 2}
 @keyframes ink{to{stroke-dashoffset:-30}}
-.parcel{position:absolute;left:0;top:0;display:flex;align-items:center;gap:7px;background:var(--bg);border:1px solid color-mix(in srgb,var(--accent) 40%,var(--hair));
- color:var(--ink);padding:5px 9px 5px 5px;border-radius:11px;box-shadow:0 4px 13px #2b231825,0 0 0 3px color-mix(in srgb,var(--accent) 9%,transparent);
- will-change:transform,opacity;white-space:nowrap}
-.parcelIcon{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--accent);background:color-mix(in srgb,var(--accent) 11%,transparent)}
-.parcelInfo{display:flex;flex-direction:column;gap:1px}
-.parcelInfo b{font-size:11px;color:var(--accent);font-weight:630}
-.parcelInfo .clip{max-width:128px;font-size:12px;font-weight:565}
+.parcel{position:absolute;left:0;top:0;display:grid;place-items:center;width:26px;height:26px;
+ color:var(--accent);background:var(--bg);border:1px solid color-mix(in srgb,var(--accent) 40%,var(--hair));border-radius:50%;
+ box-shadow:0 4px 13px #2b231825,0 0 0 3px color-mix(in srgb,var(--accent) 9%,transparent);will-change:transform,opacity}
 #rightHead{gap:clamp(15px,1.6vw,26px);height:51px;padding-inline:19px}
 #rightHead button{font-size:13px;gap:6px}
 #rightHead button small{font-size:10px}
@@ -314,6 +322,124 @@
 #graph.dense .smallCard .job{font-size:12px}
 #graph.dense .nodeActions .icon{height:30px;min-width:30px}
 #graph.dense .nodeActions{right:-7px}
+
+/* Normal teams keep full portraits. The final arrow leaves the supervisor's
+   shoulder, with no line underneath a name, action button or directory. */
+#graph.tree .perch,#graph.tree .folderArt{height:auto;flex:1;min-height:0}
+#graph.tree .halo{width:83px;height:76px}
+#graph.tree .sprite{width:76px;margin-bottom:5px}
+#graph.tree .king .sprite{width:88px;margin-bottom:3px}
+#graph.tree .folderPixel{width:82px}
+#graph.tree .zzz{top:4px;right:5px}
+#graph.tree .spark:before{top:4px;right:10px}
+#graph.tree .finished{bottom:8px;right:17px}
+#graph.tree .plate{padding:8px 11px;gap:4px}
+#graph.tree .identity b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-wrap:nowrap}
+#graph.tree .king .plate{border-color:color-mix(in srgb,var(--gold) 48%,var(--line))}
+#graph.tree .nodeActions{right:0;top:8px}
+#graph.tree .king .nodeActions{left:0;right:auto}
+#graph.tree .nodeActions .icon{
+ --target:clamp(27px,calc(24px * var(--labelScale)),58px);
+ min-width:var(--target);height:var(--target)}
+#graph.tree.overview .plate{
+ display:grid;grid-template-columns:1fr 1fr;justify-content:center;
+ padding:5px 6px;gap:2px 8px;min-width:0;width:100%}
+#graph.tree.overview .identity{display:contents}
+#graph.tree.overview .identity b,#graph.tree.overview .hubName{
+ grid-column:1/-1;text-align:center;line-height:1.17;font-size:calc(12px * var(--labelScale))}
+#graph.tree.overview .condition,#graph.tree.overview .hubStatus,#graph.tree.overview .job,#graph.tree.overview .reviewNote{
+ font-size:calc(10px * var(--labelScale));line-height:1.25;justify-content:center}
+#graph.tree.overview .job,#graph.tree.overview .reviewNote{grid-column:1;grid-row:2;justify-content:end;text-align:right}
+#graph.tree.overview .condition{justify-content:start}
+#graph.tree.overview .job>:not(.roleName){display:none}
+#graph.tree.overview .nodeActions{
+ top:2px;left:0;right:0;flex-direction:row;justify-content:space-between;pointer-events:none}
+#graph.tree.overview .station:is(:hover,:focus-within,.chosen):not(.moving) .nodeActions .icon{pointer-events:auto}
+#graph.tree.miniMap .nodeActions .icon svg{width:25px;height:25px}
+#graph.tree.miniMap .condition svg{width:19px;height:19px}
+#graph.tree.miniMap .dot{width:9px;height:9px}
+#graph.tree.miniMap .sprite{width:69px}
+#graph.tree.miniMap .king .sprite{width:77px}
+#graph.tree.miniMap .folderPixel{width:72px}
+#graph.tree.miniMap:not(.compact) .hubName{font-size:calc(10px * var(--labelScale))}
+#graph.tree.miniMap #wires .route{stroke-width:2.65}
+#graph.tree.miniMap #wires .pointer{stroke-width:3}
+#graph.tree.miniMap .plate{padding-block:4px}
+#graph.tree.overview .hubName{width:100%;margin:0}
+#graph.tree.overview .hubStatus{margin-top:1px}
+#graph.tree.overview .folderArt{min-height:36px}
+#graph.tree.overview .hubDate{line-height:1}
+#graph.tree.overview .halo{width:73px;height:70px}
+#graph.tree.overview .zzz{top:8px;right:6px}
+#graph.tree.overview .nodeActions .icon svg{width:calc(14px * var(--labelScale));height:calc(14px * var(--labelScale))}
+
+/* Compact horizontal stations leave a clear vertical lane for each group.
+   The activity and approval receipt still have separate accessible labels. */
+#graph.compact .station .face{
+ flex-direction:row;gap:6px;padding:5px 8px 5px 5px;border:1px solid var(--line);
+ border-radius:15px;background:var(--bg);box-shadow:var(--lift)}
+#graph.compact .station.king .face,#graph.compact .hub .face{border-color:color-mix(in srgb,var(--gold) 53%,var(--line));background:var(--paper)}
+#graph.compact .station.native .face{border-style:dashed}
+#graph.compact .managed.sleep .condition{color:var(--reviewColor,var(--muted))}
+#graph.compact .managed.sleep .condition .dot{background:currentColor}
+#graph.compact .station.running .face{border-color:color-mix(in srgb,var(--green) 78%,var(--line))}
+#graph.compact .station.error .face{border-color:color-mix(in srgb,var(--red) 54%,var(--line))}
+#graph.compact .station:is(:hover,:focus-within,.chosen) .face{border-color:var(--tint);box-shadow:0 0 0 3px color-mix(in srgb,var(--tint) 16%,transparent)}
+#graph.compact .station.swapTarget .face{border-color:var(--gold);box-shadow:0 0 0 4px var(--honeyBg)}
+#graph.compact .station .perch{flex:0 0 59px;height:100%;width:59px;justify-content:center;align-items:center}
+#graph.compact .station .halo{width:56px;height:53px;box-shadow:none;bottom:3px}
+#graph.compact .station .sprite{width:52px;margin-bottom:0}
+#graph.compact .king .perch{flex-basis:76px}
+#graph.compact .king .sprite{width:68px}
+#graph.compact .station .zzz{top:0;right:0;font-size:10px}
+#graph.compact .station .zzz sup{font-size:11px}
+#graph.compact .station .finished{bottom:1px;right:2px}
+#graph.compact .station .spark:before{right:1px}
+#graph.compact .station .spark:after{left:1px}
+#graph.compact .station .plate{
+ flex:1;display:flex;flex-direction:column;justify-content:center;text-align:left;
+ gap:4px;min-width:0;width:auto;background:none;border:0;box-shadow:none;padding:0}
+#graph.compact .station .identity{display:flex;gap:4px}
+#graph.compact .station .identity b{font-size:calc(13px * var(--labelScale));text-align:left}
+#graph.compact .station .job,#graph.compact .station .reviewNote{justify-content:start;text-align:left}
+#graph.compact .station .condition,#graph.compact .station .reviewNote{font-size:calc(10px * var(--labelScale))}
+#graph.compact .station .hubFace{display:grid;grid-template-columns:68px minmax(0,1fr);gap:1px 7px}
+#graph.compact .folderArt{width:66px;grid-row:1/3}
+#graph.compact .folderPixel{width:63px}
+#graph.compact .hubFace .hubName{
+ grid-column:2;grid-row:1;align-self:end;display:block;white-space:nowrap;text-wrap:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+#graph.compact .hubDate{display:inline}
+#graph.compact .hubFace .hubStatus{grid-column:2;grid-row:2;align-self:start;justify-content:start}
+#graph.compact .nodeActions{
+ top:-10px;left:auto;right:-6px;gap:1px;flex-direction:row;pointer-events:none}
+#graph.compact .station:is(:hover,:focus-within,.chosen):not(.moving) .nodeActions .icon{pointer-events:auto}
+#graph.compact .foldChild{bottom:-9px;right:7px}
+#graph.compact.overview .station .identity{display:contents}
+#graph.compact.overview .station .identity b{font-size:calc(11.5px * var(--labelScale));line-height:1.12}
+#graph.compact.overview .station .plate{gap:2px}
+#graph.compact.overview .station .job{display:none}
+#graph.compact.overview .plate:has(.reviewNote) .condition{display:none}
+#graph.compact.overview .station .condition,#graph.compact.overview .station .reviewNote,#graph.compact.overview .hubStatus{font-size:calc(9px * var(--labelScale));line-height:1.15}
+#graph.compact.overview .hubName{font-size:calc(11.5px * var(--labelScale))}
+#graph.compact.overview:not(.miniMap) .station .plate{
+ display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:7px;align-items:center}
+#graph.compact.overview:not(.miniMap) .station .identity b{grid-column:1/-1}
+#graph.compact.overview:not(.miniMap) .station .plate:not(:has(.reviewNote)) .job{
+ display:flex;grid-column:1;grid-row:2;font-size:calc(9px * var(--labelScale));line-height:1.15}
+#graph.compact.overview:not(.miniMap) .station .condition{display:flex;grid-column:2;grid-row:2}
+#graph.compact.overview .managed .condition.error{font-size:calc(8.5px * var(--labelScale))}
+#graph.compact.overview .managed .condition.error svg{display:none}
+/* Keep the dispatch role and each temporary agent's origin visible even
+   when the other cards only have space for their name and activity. */
+#graph.compact.miniMap :is(.managed,.native,.router) .plate{position:static}
+#graph.compact.miniMap :is(.managed,.native) .identity b{font-size:calc(10px * var(--labelScale))}
+#graph.compact.miniMap :is(.managed,.native,.router) .perch{padding-bottom:22px}
+#graph.compact.miniMap :is(.managed,.native,.router) .sprite{width:37px}
+#graph.compact.miniMap :is(.managed,.native,.router) .job{
+ display:flex;justify-content:center;position:absolute;left:0;bottom:4px;width:70px;
+ font-size:calc(8.5px * var(--labelScale));line-height:1.08}
+#graph.team #cast .station:not(:is(.chosen,:hover,:focus-within,.moving)) :is(.bee,.up,.down,.zzz),
+#graph.team #cast .dot.running::after,#graph.team #wires .active .route{animation:none}
 @media(max-height:630px){
  #layout{--feedH:148px}
  .providerEntry{min-height:31px;height:31px}

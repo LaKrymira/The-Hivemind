@@ -2,6 +2,44 @@ import AppKit
 
 /// Only retain the counters and labels the detached window actually presents.
 struct QuotaReport: Equatable {
+    struct ProjectProgress: Equatable {
+        enum Tone: String { case idle, active, waiting, blocked, done, stopped }
+        let name, stage, detail: String
+        let tone: Tone
+        let done, total, working, waiting, assistants, approved, approvals, files: Int
+
+        init?(_ data: [String:Any]?) {
+            guard let data else { return nil }
+            func text(_ key: String) -> String {
+                (data[key] as? String ?? "").split(whereSeparator: \.isNewline).joined(separator:" ")
+                    .trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            func count(_ key: String) -> Int? {
+                guard let n = data[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                      let value = Int(exactly:n), value >= 0 else { return nil }
+                return value
+            }
+            name = text("name")
+            stage = text("stage")
+            guard !stage.isEmpty else { return nil }
+            tone = Tone(rawValue:text("tone")) ?? .idle
+            detail = text("detail")
+            let completed = count("done")
+            done = completed ?? 0
+            total = completed == nil ? 0 : count("total") ?? 0
+            working = count("working") ?? 0
+            waiting = count("waiting") ?? 0
+            assistants = count("assistants") ?? 0
+            approved = count("approved") ?? 0
+            approvals = count("approvals") ?? 0
+            files = count("files") ?? 0
+        }
+
+        // Completing all scheduled rounds says nothing about review or publication.
+        var roundFraction: Double? {
+            total > 0 && done <= total ? Double(done) / Double(total) : nil
+        }
+    }
     struct Limit: Equatable {
         let name: String
         let remaining: Double
@@ -68,6 +106,7 @@ struct QuotaReport: Equatable {
     }
 
     let project: String
+    let progress: ProjectProgress?
     var sources = [Source]()
     var contexts = [Context]()
     var tokens = 0.0
@@ -85,6 +124,7 @@ struct QuotaReport: Equatable {
             return Date(timeIntervalSince1970: seconds ? n : n/1000)
         }
         project = packet["root"] as? String ?? ""
+        progress = project.isEmpty ? nil : ProjectProgress(packet["projectProgress"] as? [String:Any])
         let providers = packet["providers"] as? [String:[String:Any]] ?? [:]
         let prefs = packet["preferences"] as? [String:Any]
         let enabled = prefs?["sources"] as? [String] ?? (["codex","gravity","cage"] + (providers["dsh"] == nil ? [] : ["dsh"]))
@@ -153,12 +193,6 @@ struct QuotaReport: Equatable {
         if project.isEmpty { return sources.contains { $0.balance != nil && !$0.loading } }
         return !sources.contains(where: \.loading)
     }
-    func lastExpiry(at now: Date) -> Date? {
-        sources.flatMap { s -> [Date] in
-            if let expiry = s.balanceExpiry { return [expiry] }
-            return s.limits.map { min($0.reset ?? .distantFuture, s.expires ?? .distantFuture) }
-        }.filter { $0 <= now }.max()
-    }
 }
 
 /// No second WebView or engine. A single, one-shot deadline hides expired reports.
@@ -166,13 +200,13 @@ struct QuotaReport: Equatable {
 final class QuotaPanel: NSObject, NSWindowDelegate {
     var onVisibility: ((Bool) -> Void)?
     var onDetails: (() -> Void)?
+    var onProject: (() -> Void)?
     var onRefresh: (() -> Void)?
     private(set) var visible = false
     private(set) var panel: NSPanel?
     private var sheet: QuotaSheet?
     private var latest = QuotaReport()
     private var expiry: Timer?
-    private var attemptedExpiry: Date?
     private var lastRequest = -Double.infinity
     private var expanded: NSSize?
     private var pinned = UserDefaults.standard.object(forKey:"quotaPinned") as? Bool ?? true
@@ -182,10 +216,7 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         let report = QuotaReport(packet)
         guard report != latest else { return }
         let switched = latest.project != report.project
-        if switched {
-            attemptedExpiry = nil
-            lastRequest = -Double.infinity
-        }
+        if switched { lastRequest = -Double.infinity }
         latest = report
         if visible { render(resetScroll:switched) }
     }
@@ -194,7 +225,7 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         let p = NSPanel(contentRect:NSRect(x:0, y:0, width:332, height:376),
                         styleMask:[.titled,.closable,.resizable,.nonactivatingPanel,.fullSizeContentView],
                         backing:.buffered, defer:false)
-        p.title = "The Hivemind · 剩余额度"
+        p.title = "The Hivemind · 项目进度与额度"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
         p.titlebarSeparatorStyle = .none
@@ -209,7 +240,6 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.animationBehavior = .utilityWindow
         p.contentMinSize = NSSize(width:224,height:206)
         p.contentMaxSize = NSSize(width:520,height:940)
         let content = QuotaSheet(frame:p.contentView!.bounds)
@@ -221,6 +251,8 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         content.close.action = #selector(hide)
         content.details.target = self
         content.details.action = #selector(details)
+        content.project.target = self
+        content.project.action = #selector(openProject)
         content.refresh.target = self
         content.refresh.action = #selector(refresh)
         content.compact.target = self
@@ -238,10 +270,10 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
     func show(near main: NSWindow) {
         guard !visible else { return }
         let p = panel ?? makePanel()
+        p.animationBehavior = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .none : .utilityWindow
         let bounds = (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame
         let saved = UserDefaults.standard.string(forKey:frameKey).map(NSRectFromString)
-        let lines = latest.valid(at: Date()).sources.reduce(0) { $0 + $1.limits.count + ($1.balance?.items.count ?? 0) }
-        let height = CGFloat(min(578, max(318, 222 + 35 * lines)))
+        let height = QuotaSheet.preferredHeight(for:latest.valid(at:Date()))
         let r = saved ?? NSRect(x:min(main.frame.maxX,bounds.maxX)-360, y:min(main.frame.maxY,bounds.maxY)-height-80,
                                 width:332, height:height)
         let preferred = NSScreen.screens.first { $0.visibleFrame.contains(NSPoint(x:r.midX,y:r.midY)) }
@@ -250,12 +282,6 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         render(resetScroll:true)
         p.orderFront(nil)
         onVisibility?(true)
-        // Only reopening the panel can request a newer sample. Deadline timers
-        // merely hide expired values and never schedule network activity.
-        if let old = latest.lastExpiry(at:Date()), old != attemptedExpiry {
-            attemptedExpiry = old
-            if latest.canRefresh { refresh() }
-        }
     }
     @objc func hide() {
         guard visible, let p = panel else { return }
@@ -279,13 +305,16 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         p.setFrame(NSRect(x:x,y:y,width:width,height:height), display:true)
     }
     @objc private func details() { onDetails?() }
+    @objc private func openProject() {
+        guard visible, !latest.project.isEmpty else { return }
+        onProject?()
+    }
     @objc private func refresh() {
         // The engine reports loading on its next coalesced state. Also reject
         // repeat clicks between the initial command and that first update.
         let now = ProcessInfo.processInfo.systemUptime
         guard visible, latest.canRefresh, now - lastRequest >= 0.5 else { return }
         lastRequest = now
-        attemptedExpiry = latest.lastExpiry(at:Date())
         onRefresh?()
     }
     @objc private func toggleSize() {
@@ -293,10 +322,9 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
         let current = p.frame
         let size: NSSize
         if current.width < QuotaSheet.narrow {
-            size = expanded ?? NSSize(width:332,height:376)
+            size = expanded ?? NSSize(width:332,height:QuotaSheet.preferredHeight(for:latest.valid(at:Date())))
         } else {
             expanded = current.size
-            // Align the first six lines with the fixed footer in narrow mode.
             size = NSSize(width:232,height:308)
         }
         place(NSRect(x:current.maxX-size.width, y:current.maxY-size.height,
@@ -317,15 +345,20 @@ final class QuotaPanel: NSObject, NSWindowDelegate {
     }
 
     @objc private func timeChanged() {
-        if visible { render() }
+        guard visible else { return }
+        expiry?.invalidate()
+        render()
     }
     private func render(resetScroll: Bool = false) {
-        expiry?.invalidate()
-        expiry = nil
         let report = latest.valid(at: Date())
         sheet?.update(report, resetScroll:resetScroll)
-        guard let next = report.nextExpiry else { return }
-        let timer = Timer(fireAt:next.addingTimeInterval(0.05), interval:0,
+        // Frequent local progress changes don't change the account's deadline.
+        let deadline = report.nextExpiry?.addingTimeInterval(0.05)
+        if expiry?.isValid == true && expiry?.fireDate == deadline { return }
+        expiry?.invalidate()
+        expiry = nil
+        guard let deadline else { return }
+        let timer = Timer(fireAt:deadline, interval:0,
                           target:self, selector:#selector(timeChanged), userInfo:nil, repeats:false)
         RunLoop.main.add(timer, forMode:.common)
         expiry = timer

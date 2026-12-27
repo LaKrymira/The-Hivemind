@@ -78,6 +78,33 @@ class Versions(unittest.TestCase):
             self.assertEqual(ctx.load_verify_locations.call_count, 1)
 
 
+class DesktopForwarder(unittest.TestCase):
+    def test_tunnel_uses_only_credential_free_loopback_from_system_settings(self):
+        self.enterContext(patch.dict("os.environ", {}, clear=True))
+        bypass = self.enterContext(patch("urllib.request.proxy_bypass", return_value=False))
+        proxies = self.enterContext(patch("urllib.request.getproxies"))
+        self.enterContext(patch.object(https_client.sys, "platform", "darwin"))
+        ctor = self.enterContext(patch.object(http.client, "HTTPSConnection"))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        host = "release-assets.githubusercontent.com"
+        proxies.return_value = {"https": "http://127.0.0.1:8765"}
+        client = https_client.github_connection(host, timeout=9, context=ctx)
+        ctor.assert_called_once_with("127.0.0.1", 8765, timeout=9, context=ctx)
+        client.set_tunnel.assert_called_once_with(host, 443)
+        bypass.return_value = True
+        self.assertIsNone(https_client._system_forwarder(host))
+        bypass.return_value = False
+        for url in ("http://user:pass@localhost:80", "http://localhost:65536", "http://localhost:8765/path",
+                    "https://localhost:443", "http://localhost.bad.example:1234", "http://example.org:9876",
+                    "http://127.0.0.1:9900?access=example", "http://localhost:20\\n"):
+            proxies.return_value = {"https": url}
+            self.assertIsNone(https_client._system_forwarder(host))
+        with patch.dict("os.environ", {"HTTPS_PROXY": "http://127.0.0.1:1234"}):
+            self.assertIsNone(https_client._system_forwarder(host))
+        with self.assertRaises(ValueError):
+            https_client.github_connection("github.com.example.org", timeout=9, context=ctx)
+
+
 class Transport(unittest.IsolatedAsyncioTestCase):
     async def test_no_credentials_or_external_urls(self):
         for chunked in (True, False):
@@ -85,7 +112,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             c.getresponse.return_value = response(value=STABLE | {
                 "html_url": "https://example.invalid", "assets": [{"name": MARKER}], "body": MARKER
             }, headers={"ETag": ETAG}, chunked=chunked)
-            with patch.dict("os.environ", {"GH_TOKEN": MARKER, "DEEPSEEK_API_KEY": MARKER}), \
+            with patch.object(https_client, "_system_forwarder", return_value=None), \
+                    patch.dict("os.environ", {"GH_TOKEN": MARKER, "DEEPSEEK_API_KEY": MARKER}), \
                     patch.object(http.client, "HTTPSConnection", return_value=c) as ctor:
                 result = await updates.read_github("")
             self.assertEqual(result, ("1.10.0", ETAG))
@@ -162,6 +190,132 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(obj.close)
         self.assertTrue(obj.start(version))
         return obj
+
+    def deadlines(self):
+        """Capture real scheduling requests without waiting a day or advancing other tasks."""
+        timers = []
+        def arm(delay, callback):
+            timer = SimpleNamespace(delay=delay, fire=callback, cancel=Mock())
+            timers.append(timer)
+            return timer
+        self.enterContext(patch.object(asyncio.get_running_loop(), "call_later", side_effect=arm))
+        return timers
+
+    async def test_one_foreground_deadline_rechecks_clock_and_renews_on_304(self):
+        timers = self.deadlines()
+        reader = AsyncMock(side_effect=[("1.8.0", ETAG), (None, ETAG), ("1.9.1", ETAG)])
+        updater = self.make(reader)
+        updater.set_foreground(True)
+        await updater.task
+        for _ in range(40):
+            updater.set_foreground(True)
+        self.assertEqual([t.delay for t in timers], [86_400])
+        self.assertEqual(len(self.messages), 2)
+        # A timer may run early after a clock change. Re-arm the remainder.
+        self.now += updates.DAY - 2_500
+        timers[-1].fire()
+        self.assertIsNone(updater.task)
+        self.assertEqual([t.delay for t in timers], [86_400, 2.5])
+        self.now += 2_500
+        timers[-1].fire()
+        updater.request()  # A simultaneous wake must share the in-flight request.
+        await updater.task
+        reader.assert_awaited_with(ETAG)
+        self.assertEqual(reader.await_count, 2)
+        self.assertEqual(updater.public["checkedAt"], self.now)
+        self.assertEqual([t.delay for t in timers], [86_400, 2.5, 86_400])
+        self.now += 3_600_000
+        updater.request(manual=True)
+        timers[-1].cancel.assert_called_once_with()
+        await updater.task
+        self.assertTrue(updater.public["available"])
+        self.assertEqual(timers[-1].delay, 86_400)
+        await updater.close()
+        timers[-1].cancel.assert_called_once_with()
+        self.assertIsNone(updater._deadline)
+
+    async def test_failure_has_daily_deadline_but_foreground_retry_obeys_server(self):
+        timers = self.deadlines()
+        reader = AsyncMock(side_effect=[OSError(), updates.UpdateError("limited", T0 + 3 * updates.DAY // 2),
+                                        ("1.8.1", ETAG)])
+        updater = self.make(reader)
+        updater.set_foreground(True)
+        await updater.task
+        self.assertEqual([t.delay for t in timers], [86_400])
+        self.now += updates.DAY
+        timers[-1].fire()
+        await updater.task
+        self.assertEqual([t.delay for t in timers], [86_400, 86_400])
+        updater.set_foreground(False)
+        timers[-1].cancel.assert_called_once_with()
+        self.now += updates.RETRY
+        updater.set_foreground(True)
+        self.assertIsNone(updater.task)
+        self.assertEqual(timers[-1].delay, (updates.DAY - updates.RETRY) / 1000)
+        updater.set_foreground(False)
+        self.now = T0 + 3 * updates.DAY // 2
+        updater.set_foreground(True)
+        await updater.task
+        self.assertEqual(reader.await_count, 3)
+        self.assertEqual(updater.public["status"], "available")
+
+    async def test_background_during_inflight_request_caches_without_rearming(self):
+        begun = asyncio.Event()
+        done = asyncio.Event()
+        async def read(_etag):
+            begun.set()
+            await done.wait()
+            return "1.9.0", ETAG
+        updater = self.make(read)
+        updater.set_foreground(True)
+        await begun.wait()
+        updater.set_foreground(False)
+        done.set()
+        await updater.task
+        self.assertTrue(updater.public["available"])
+        self.assertIsNone(updater._deadline)
+        self.now += 3_600_000
+        timers = self.deadlines()
+        updater.set_foreground(True)
+        self.assertEqual([t.delay for t in timers], [82_800])
+        updater.set_automatic(False)
+        timers[-1].cancel.assert_called_once_with()
+        self.assertIsNone(updater._deadline)
+
+    async def test_native_focus_gates_onboarding_background_wake_and_resume(self):
+        reader = AsyncMock(return_value=("1.9.0", ETAG))
+        app = Studio(self.messages.append, self.store, interactive=True, update_reader=reader)
+        self.addAsyncCleanup(app.close)
+        await app.command("ready", dict(appVersion=VERSION, updateForeground=True))
+        self.assertTrue(app.needs_setup)
+        self.assertIsNone(app.updates._deadline)
+        await app.command("updateForeground", dict(active=False))
+        await app.command("setSources", dict(sources=["local"]))
+        await app.command("activated", dict(root="", wake=True))
+        reader.assert_not_called()
+        await app.command("updateForeground", dict(active=True))
+        await app.updates.task
+        pending = app.updates._deadline
+        self.assertIsNotNone(pending)
+        await app.command("updateForeground", dict(active=False))
+        self.assertTrue(pending.cancelled())
+        self.now += updates.DAY
+        await app.command("activated", dict(root="", wake=True))
+        await app.command("setAutoUpdate", dict(enabled=True))
+        reader.assert_awaited_once_with("")
+        self.assertIsNone(app.updates._deadline)
+        await app.command("updateForeground", dict(active=True))
+        await app.updates.task
+        self.assertEqual(reader.await_count, 2)
+        await app.command("setAutoUpdate", dict(enabled=False))
+        self.assertIsNone(app.updates._deadline)
+        await app.command("checkUpdate", {})
+        await app.updates.task
+        self.assertEqual(reader.await_count, 3)
+        self.assertIsNone(app.updates._deadline)
+        await app.command("setAutoUpdate", dict(enabled=True))
+        self.assertIsNotNone(app.updates._deadline)
+        self.assertEqual(reader.await_count, 3)
 
     async def test_automatic_daily_throttle_survives_restart_and_304(self):
         reader = AsyncMock(side_effect=[("1.10.0",ETAG),(None,ETAG),("1.11.0",ETAG)])

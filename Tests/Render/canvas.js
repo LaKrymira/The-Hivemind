@@ -34,38 +34,39 @@ const face=subject().el.querySelector('.face');
 const r=face.getBoundingClientRect(),x=Math.round(r.x+60),y=Math.round(r.y+40);
 assert(document.elementFromPoint(x,y).closest('[data-node]')===subject().el,'drag hit target');
 const start=[subject().x,subject().y],factor=ui.factor;
-const path=()=>board.links.get('folder/'+worker.id+'/access').el.firstElementChild.getAttribute('d');
+const path=()=>board.links.get(worker.id+'/'+king.id+'/step').el.firstElementChild.getAttribute('d');
+const slot=board.nodes.get(review.id).x,delta=Math.round((slot-start[0])*factor*.75);
 const initialPath=path();
 pointer('down',x,y,document.elementFromPoint(x,y));
 pointer('move',x-1,y+1);
 assert(!board.gesture?.moved,'accidental drag');
-pointer('move',x-50,y+26);
+pointer('move',x+delta,y+26);
 await tick();
 const newRect=face.getBoundingClientRect();
 assert(path()!==initialPath&&subject().el.classList.contains('moving'),'routes not tracking drag');
 const rectX=z=>z.left+z.width/2;
-assert(Math.abs(rectX(newRect)-rectX(r)+50)<1,'1:1 pointer tracking');
+assert(Math.abs(rectX(newRect)-rectX(r)-delta)<1&&newRect.top===r.top,'track x and lock approval level');
 window.receive({...S,providers:structuredClone(S.providers)});
 assert(subject().el.querySelector('.face')===face,'loss of drag target on state snapshot');
-pointer('up',x-50,y+26);
-const moved=board.points[worker.id];
-assert(Math.abs((moved[0]-start[0])*factor+50)<.02&&Math.abs((moved[1]-start[1])*factor-26)<.02,'screen vs world conversion');
+pointer('up',x+delta,y+26);
+const moved=structuredClone(board.points);
+assert(subject().x===slot&&subject().y===start[1]&&subject().parent===king.id&&moved[worker.id],'wrong sibling order or manager');
 assert(!ui.selected&&!ui.dialog,'drag opened chat');
 window.receive({...S,positions:{}});
-assert(subject().x===moved[0],'stale frame reset optimistic move');
-window.receive({...S,positions:{[worker.id]:moved}});
+assert(subject().x===slot,'stale frame reset optimistic move');
+window.receive({...S,positions:moved});
 assert(!board.pending,'missing position confirmation');
 pointer('down',x,y,face);pointer('move',x+65,y+38);
 document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-assert(!board.gesture&&subject().x===moved[0]&&board.history.length===1,'escape must revert');
+assert(!board.gesture&&subject().x===slot&&board.history.length===1,'escape must revert');
 click('[data-act="undo"]');
 window.receive({...S,positions:{}});
 assert(subject().x===start[0]&&subject().y===start[1],'undo move');
-face.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
-assert(subject().y===start[1]+6,'keyboard move');
+face.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+assert(subject().x===slot&&subject().y===start[1],'keyboard reorder');
 click('[data-act="arrange"]');
 window.receive({...S,positions:{}});
-assert(!board.pending&&ui.fit&&subject().y===start[1],'restore layout');
+assert(!board.pending&&ui.fit&&subject().x===start[0]&&subject().y===start[1],'restore layout');
 const screen=[bounds.left+bounds.width*.4,bounds.top+bounds.height*.35],a=worldPoint(...screen);
 zoomAt({clientX:screen[0],clientY:screen[1]},1.3);
 assert(worldPoint(...screen).every((n,i)=>Math.abs(n-a[i])<1.5),'zoom changed point under cursor');
@@ -99,6 +100,16 @@ window.receive({type:'appearance',theme:'dark',quotaVisible:true});
 assert($('quotaFloat').classList.contains('on'),'floating state');
 click('[data-act="right"][data-id="chat"]');
 const unsafe='src/<i id="xss">.txt';
+function checkIconOnly(){
+ assert(q('#traffic .parcel svg')&&q('#wires .pulseWire'),'Missing transfer icon or path');
+ assert(!$('traffic').textContent.trim()&&!$('wires').textContent.trim()&&
+        !q('#wires text,#traffic text,#wires foreignObject,#traffic foreignObject'),'Text on transfer path');
+ for(const el of document.querySelectorAll('#wires,#wires *,#traffic,#traffic *')){
+  for(const side of ['::before','::after']){
+   assert(['none','normal','""',''].includes(getComputedStyle(el,side).content),'Generated label on transfer path');
+  }
+ }
+}
 const e={kind:'read',id:'f01',at:now,path:unsafe,actor:worker.id,source:'folder',target:worker.id,
          sender:'共享文件夹',receiver:worker.name,phase:'request'};
 const live={...started,theme:'dark',busy:true,swarming:true,runs:[{stage:'worker',id:'t',done:1,total:4}],
@@ -106,6 +117,8 @@ const live={...started,theme:'dark',busy:true,swarming:true,runs:[{stage:'worker
 window.receive(live);
 assert(ui.feed==='flow'&&q('[data-card="'+worker.id+'"] .flying')&&q('.finished'),'running and sleeping');
 assert(q('#traffic .request')&&$('rows').textContent.includes('请求读取')&&!$('xss'),'request escaping');
+checkIconOnly();
+assert(q('#rows [data-act="transfer"]').getAttribute('aria-label').includes(unsafe),'Missing accessible transfer path');
 checkFit();
 const result={...e,phase:'done'};
 window.receive({...live,transfers:[result]});
@@ -116,7 +129,8 @@ assert(q('.parcel')===active,'repeated flight on same event');
 click('#rows [data-act="transfer"]');
 assert($('modalContent').textContent.includes(unsafe)&&!$('xss'),'detail escaping');
 click('#overlay [data-act="replay"]');
-assert($('traffic').textContent.includes('回放'),'single replay');
+assert(flights.active.get(result.id)?.replay,'single replay');
+checkIconOnly();
 const edit={...result,source:worker.id,target:'folder',sender:worker.name,receiver:'共享文件夹',kind:'edit',id:'f02',run:'t'};
 const reviewStep={...result,source:worker.id,target:review.id,sender:worker.name,receiver:review.name,
    kind:'handoff',id:'f03',run:'t',phase:'sent',at:now+3};
@@ -141,7 +155,7 @@ window.receive({...live,transfers:blast});
 assert(!flights.replay&&$('playback').hidden,'live task has priority');
 assert(flights.active.size<=5&&$('rows').querySelectorAll('.transferLine').length===16,'bounded simultaneous effects');
 window.receive({...started,root:'/demo/second',transfers:[result],positions:{folder:[8,7]}});
-assert(!flights.active.size&&!board.history.length&&board.nodes.get('folder').x===8,'no replay on workspace switch');
+assert(!flights.active.size&&!board.history.length&&board.points.folder[0]===8&&board.nodes.get('folder').y===board.nodes.get(king.id).y,'no replay or displaced root on workspace switch');
 window.receive({...started,bees:[king,{...worker,remoteStatus:'running',observing:true},review,liaison]});
 assert(subject().el.classList.contains('running'),'subscribed active task');
 window.receive({...started,bees:[king,{...worker,remoteStatus:'idle',observing:true},review,liaison]});
@@ -161,7 +175,7 @@ const synced=(kind,label)=>{
  const card=subject().el;
  assert(card.classList.contains(kind)&&card.querySelector('.condition').textContent===label,'canvas '+label);
  assert(!!card.querySelector('.zzz')===(kind==='sleep'),'sleep marks '+label);
- assert(board.links.get('folder/'+worker.id+'/access').el.classList.contains('active')===(kind==='running'),'wire '+label);
+ assert(board.links.get(worker.id+'/'+king.id+'/step').el.classList.contains('active')===(kind==='running'),'wire '+label);
  assert(q('#selected .state.'+kind)?.textContent.startsWith(label),'selected '+label);
  if(ui.dialog==='detail')assert(q('#modalContent .state.'+kind)?.textContent.startsWith(label),'details '+label);
  portrait(card,kind);portrait($('selected'),kind);

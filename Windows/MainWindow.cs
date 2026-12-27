@@ -28,14 +28,15 @@ internal sealed partial class MainWindow : Form
     };
 
     private bool pageReady, started, launched, busy, watchPending, closing, canClose, failed;
+    private bool formActive, suspended, updateForeground, lowPower;
     private string root = "";
     private JsonObject preferences = new();
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> Commands = new(StringComparer.Ordinal)
     {
         "setSources", "promote", "savePreferences", "testPreferences", "discover", "preview",
-        "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "clear",
-        "resumeMail", "layout", "handbook", "saveBook", "revealBook"
+        "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "returnBatch", "clear",
+        "resumeMail", "layout", "handbook", "saveBook", "revealBook", "supervisorSkill", "historyPreview", "trimHistory"
     };
 
     // Only the packaged, top-level page receives a bridge. No application object
@@ -92,12 +93,19 @@ internal sealed partial class MainWindow : Form
         Controls.Add(startup);
         startup.BringToFront();
         Shown += async (_, _) => await StartAsync();
-        Activated += (_, _) => { Motion(); ActivateEngine(false); };
-        Deactivate += (_, _) => Motion();
+        Activated += (_, _) => { formActive = true; Motion(); ActivateEngine(false); };
+        Deactivate += (_, _) => { formActive = false; Motion(); };
         Resize += (_, _) => Motion();
+        VisibleChanged += (_, _) => SyncUpdateForeground();
         quota.VisibleChanged += (_, _) => Appearance();
-        quota.ShowDetails += () => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                                      Activate(); Post(new { type = "showQuota" }); };
+        void FocusWorkspace()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            web.Focus();
+        }
+        quota.ShowDetails += () => { FocusWorkspace(); Post(new { type = "showQuota" }); };
+        quota.ShowProject += () => { FocusWorkspace(); Post(new { type = "showProject" }); };
         quota.RefreshRequested += () =>
         {
             if (root.Length > 0) engine.Send(new { action = "discover", root });
@@ -195,6 +203,7 @@ internal sealed partial class MainWindow : Form
     {
         if (closing || failed) return;
         failed = true;
+        SyncUpdateForeground();
         startup.Text = message;
         startup.Visible = true;
         startup.BringToFront();
@@ -210,10 +219,12 @@ internal sealed partial class MainWindow : Form
     {
         if (!pageReady || !started || closing || failed) return;
         var appVersion = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+        updateForeground = IsUpdateForeground;
+        lowPower = OnBattery;
 #if HIVE_TESTS
-        engine.Send(new { action = "ready", appVersion, updatesOffline = true });
+        engine.Send(new { action = "ready", appVersion, updateForeground, lowPower, updatesOffline = true });
 #else
-        engine.Send(new { action = "ready", appVersion });
+        engine.Send(new { action = "ready", appVersion, updateForeground, lowPower });
 #endif
         Motion();
         if (launched) return;
@@ -223,16 +234,42 @@ internal sealed partial class MainWindow : Form
             engine.Send(new { action = "open", path = first });
     }
 
+    // The form remains active when keyboard focus moves into its WebView2 child.
+    private bool IsUpdateForeground => formActive && Visible && WindowState != FormWindowState.Minimized &&
+                                       !suspended && !failed;
+
+    private static bool OnBattery => SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
+
+    private void SyncUpdateForeground()
+    {
+        if (!launched || closing) return;
+        var battery = OnBattery;
+        if (updateForeground == IsUpdateForeground && lowPower == battery) return;
+        updateForeground = IsUpdateForeground;
+        lowPower = battery;
+        engine.Send(new { action = "updateForeground", active = updateForeground, lowPower });
+    }
+
     private void Motion()
     {
         if (!pageReady) return;
+        SyncUpdateForeground();
         bool active = ContainsFocus && Visible && WindowState != FormWindowState.Minimized;
-        bool lowPower = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
         Post(new { type = "motion", active, lowPower });
     }
 
     private void PowerChanged(object sender, PowerModeChangedEventArgs e) =>
-        Ui(() => { Motion(); if (e.Mode == PowerModes.Resume) ActivateEngine(true); });
+        Ui(() =>
+        {
+            if (e.Mode == PowerModes.Suspend) suspended = true;
+            if (e.Mode == PowerModes.Resume)
+            {
+                suspended = false;
+                quota.CheckExpiry();
+            }
+            Motion();
+            if (e.Mode == PowerModes.Resume) ActivateEngine(true);
+        });
 
     private void ActivateEngine(bool wake)
     {

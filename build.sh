@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export COPYFILE_DISABLE=1
 export MACOSX_DEPLOYMENT_TARGET=14.0
-test -s Web/index.html || { echo 'Missing Web/index.html' >&2; exit 1; }
+for required in Web/index.html Assets/SwarmStudio.icns Engine/Handbook/hivemind-supervisor/SKILL.md; do
+    test -s "$required" || { echo "Missing $required" >&2; exit 1; }
+done
 /usr/bin/plutil -lint Info.plist
 mkdir -p build
 stage="$(mktemp -d "$PWD/build/.swarmstudio.XXXXXX")"
@@ -11,21 +13,15 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/The Hivemind.app"
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources"
-xcrun --sdk macosx swiftc -O -swift-version 5 -module-name SwarmStudio \
+cp Info.plist "$app/Contents/"
+python3 -B Tools/mac_assets.py "$resources"
+binary="$app/Contents/MacOS/The Hivemind"
+xcrun --sdk macosx swiftc -Osize -whole-module-optimization -Xlinker -dead_strip \
+    -swift-version 5 -module-name SwarmStudio \
     -target "$(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
     -framework AppKit -framework WebKit -framework CoreServices Sources/*.swift \
-    -o "$app/Contents/MacOS/The Hivemind"
-cp Info.plist "$app/Contents/"
-python3 -B Tools/pack_web.py "$resources/Web/index.html"
-mkdir -p "$resources/Engine/adapters" "$resources/Engine/CagePlugin"
-cp Engine/*.py "$resources/Engine/"
-cp -R Engine/Handbook "$resources/Engine/"
-cp Engine/adapters/*.py "$resources/Engine/adapters/"
-cp Engine/CagePlugin/{plugin.json,server.py} "$resources/Engine/CagePlugin/"
-python3 -c 'import sys; assert sys.version_info >= (3,11); print(sys.executable)' > "$resources/python.txt"
-if [[ -f Assets/SwarmStudio.icns ]]; then
-    cp Assets/SwarmStudio.icns "$resources/"
-fi
+    -o "$binary"
+xcrun strip -x "$binary"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict "$app"
 

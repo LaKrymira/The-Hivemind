@@ -5,6 +5,49 @@ const click=sel=>{
  const el=q(sel);check(el&&!el.disabled&&el.getClientRects().length,'cannot click '+sel);el.click();
 };
 const s=structuredClone(S),[k,w,r]=s.bees;
+// Capture native requests. No real picker, workspace, service or account.
+const bridge=window.webkit.messageHandlers.swarm,original=bridge.postMessage,out=[];
+const recent='/offline/原项目 & 资料';
+const landing={...s,root:'',bees:[],providers:{},recent:[recent],fs:false};
+const visibleWelcome=()=>{
+ const area=$('inbox'),rect=area.getBoundingClientRect();
+ check(area.scrollWidth<=area.clientWidth+1,'welcome too wide');
+ for(const el of all('.welcome h3,.welcome button')){
+  const r=el.getBoundingClientRect();
+  check(r.height>0&&r.top>=rect.top-1&&r.bottom<=rect.bottom+1&&el.scrollWidth<=el.clientWidth+1,'clipped welcome action');
+ }
+};
+bridge.postMessage=m=>out.push(m);
+try{
+ window.receive(landing);
+ visibleWelcome();
+ check($('prompt').disabled&&q('.welcome').textContent.includes('新建文件夹'),'missing system picker instructions');
+ click('.welcome [data-act="newWorkspace"]');
+ check(out.length===1&&out[0].action==='choose'&&out[0].create&&!out[0].clone&&!out[0].path,'new must let user select a folder');
+ click('.welcome [data-act="choose"]');
+ check(out.length===2&&out[1].action==='choose'&&!out[1].create&&!out[1].clone,'ordinary open must preserve configuration');
+ click('.hubFace');
+ check(ui.pop==='folders'&&q('#popover [data-act="newWorkspace"]')&&q('#popover [data-act="choose"]'),'empty canvas must offer new and existing workspaces');
+ closePop();
+ click('#folder');
+ check(!q('#popover [data-act="reuse"]')&&q('#popover [data-act="newWorkspace"]'),'no team to reuse yet');
+ click('#popover [data-act="recent"]');
+ check(out.length===3&&out[2].action==='recent'&&out[2].path===recent,'recent path changed');
+ const opened={...s,recent:[recent]};
+ window.receive(opened);
+ visibleWelcome();
+ click('#folder');click('#popover [data-act="newWorkspace"]');
+ check(out.length===4&&out[3].create&&!out[3].clone&&out[3].root===s.root,'new inherited the active team');
+ click('.hubFace');click('#popover [data-act="reuse"]');
+ check(out.length===5&&out[4].clone&&!out[4].create&&out[4].root===s.root,'explicit reuse');
+ click('.welcome [data-act="draft"]');
+ check($('prompt').value.includes('新项目')&&out.length===5,'project starter must only draft');
+ $('prompt').value='';sendState();
+ window.receive({...opened,busy:true});
+ click('#folder');
+ check(all('#popover .workspaceOption:disabled').length===3&&q('#popover [data-act="recent"]').disabled,'busy workspace switch');
+ closePop();
+}finally{bridge.postMessage=original}
 s.root='/offline/样例工作间/Atlas项目与四模型对照_20261223';s.theme='dark';
 Object.assign(k,{name:'Codex 研究主管'});
 Object.assign(w,{name:'Antigravity 选题建议',parent:k.id,provider:'gravity'});
@@ -24,7 +67,7 @@ check(ui.dialog==='links','cannot inspect connection');
 s.providers.gravity.available=true;window.receive(structuredClone(s));
 check($('links').textContent.includes('3 / 3')&&!q('.quotaOffline')&&!q('.linkRow .waiting'),'stale connection');
 click('#overlay [data-act="dismiss"]');click('[data-act="right"][data-id="chat"]');
-check(step(k,w)&&step(k,r)&&!step(w,r),'must show reports, not a chain');
+check(step(w,k)&&step(r,k)&&!step(w,r),'reports must submit upward');
 const checkGeometry=()=>{
  for(const el of all('#cast .identity b,#cast .hubName,#cast .job,.taskEntry,#taskContext,#inbox,#recipient,.quotaInstrument')){
   check(el.scrollWidth<=el.clientWidth+2,'width overflow '+el.className+' '+el.scrollWidth+' / '+el.clientWidth);
@@ -86,10 +129,10 @@ const auto=structuredClone(s);
 auto.swarming=true;auto.busy=true;auto.runs=[{...run,mode:'auto',leader:k.id,status:'running',stage:'work',
  steps:[{id:'a',member:w.id,after:[],task:'核对输入',status:'done'},{id:'b',member:r.id,after:['a'],task:'验收',status:'running'}]}];
 window.receive(auto);
-check(step(k,w)&&!step(k,r)&&step(w,r),'execution dependency missing');
+check(step(w,k)&&step(r,k)&&!step(w,r),'an execution dependency changed the approval hierarchy');
 window.receive(structuredClone(s));
-check(step(k,r)&&!step(w,r),'stale execution arrows');
+check(step(r,k)&&!step(w,r),'stale execution arrows');
 click('#taskContext [data-act="jumpResult"]');
 checkGeometry();
 await new Promise(r=>setTimeout(r,225));
-return {width:innerWidth,legacy:true,navigation:true,connection:true,labels:true,reporting:true,dependencies:true};
+return {width:innerWidth,workspacePicker:true,legacy:true,navigation:true,connection:true,labels:true,reporting:true,dependencies:true};

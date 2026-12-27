@@ -1,5 +1,6 @@
 """Drive real Studio dispatch, canvas state and project changes with three offline providers."""
 import asyncio
+import json
 import unicodedata
 import unittest
 from unittest.mock import patch
@@ -45,21 +46,131 @@ class TestFileFlow(unittest.IsolatedAsyncioTestCase):
         name = "src/écran 文 件.py"
         path = self.root / name
         path.parent.mkdir()
-        path.write_text("initial")
-        king = await self.start()
-        run = self.app.pipeline["id"]
+        path.write_bytes(b"initial\r\n")
+        change = dict(path=name, before="initial", after="updated")
+        king = await self.start("更新组件并审批")
+        run = self.app.pipeline
+        self.assertTrue(run["protected"])
+        self.assertFalse(king.bee["write"])
         king.finish(f"[[assign:{self.worker}]] 修改组件")
         work = await self.turn(self.worker)
         self.assertEqual(work.bee["provider"], "codex")
+        self.assertFalse(work.bee["write"])
+        self.one(kind="assign", source=self.king, target=self.worker, run=run["id"])
+        work.event("file", path=str(path), op="read", phase="request", ref="tool")
+        request = self.one(actor=self.worker, path=name, phase="request")
+        work.event("file", path=name, op="read", phase="done", ref="tool")
+        self.assertEqual(self.one(actor=self.worker, path=name, phase="done")["id"], request["id"])
+        work.finish(fixture.offer(name, "updated", before="initial"))
+
+        def unpublished():
+            self.assertEqual(path.read_bytes(), b"initial\r\n")
+            self.assertFalse(self.rows(target="folder", path=name))
+            self.assertFalse(self.rows(kind="deliver", run=run["id"]))
+            self.assertEqual(run["participants"][self.worker]["work"]["edits"], 0)
+
+        review = await self.turn(self.review)
+        self.assertEqual(review.bee["provider"], "cage")
+        self.assertFalse(review.bee["write"])
+        unpublished()
+        data = json.loads(review.prompt.rsplit("\n", 1)[-1])
+        self.assertEqual(data["evidence"], [dict(author=self.worker, **change)])
+        revision = data["revision"]
+        self.assertEqual(revision, run["approval"]["revision"])
+        review.event("file", path=name, op="read", phase="request", ref="tool")
+        review.event("file", path=name, op="read", phase="done", ref="tool")
+        review.finish(fixture.vote(run, reason="替换范围一致"))
+        liaison = await self.turn(self.liaison)
+        self.assertEqual(liaison.bee["provider"], "gravity")
+        self.assertFalse(liaison.bee["write"])
+        unpublished()
+        liaison.event("file", path=name, op="read", phase="request", ref="tool")
+        liaison.finish("交付草稿")
+        final = await self.turn(self.king)
+        self.assertFalse(final.bee["write"])
+        unpublished()
+        ballot = json.loads(final.prompt.rsplit("\n", 1)[-1])
+        self.assertEqual((ballot["revision"], ballot["evidence"]), (revision, data["evidence"]))
+        self.assertEqual([r["reviewer"] for r in ballot["receipts"]], [self.review])
+        final.finish(fixture.vote(run, reason="已核对提案和复核意见", answer="通过终审"))
+        await self.drain()
+        self.assertEqual(path.read_bytes(), b"updated\r\n")
+        self.assertEqual(run["approval"]["status"], "published")
+        self.assertEqual(self.one(kind="deliver", target="user", run=run["id"])["source"], self.king)
+        self.one(kind="write", source=self.king, actor=self.worker, target="folder",
+                 approved=True, path=name, run=run["id"], phase="done")
+        reads = self.rows(kind="read", path=name, source="folder", run=run["id"])
+        self.assertEqual([(r["target"], r["phase"]) for r in reads],
+                         [(self.worker, "done"), (self.review, "done"), (self.liaison, "request")])
+        self.assertEqual(len({r["id"] for r in reads}), 3)
+        self.assertEqual(run["participants"][self.worker]["work"]["edits"], 1)
+
+    async def test_protected_liaison_cannot_claim_a_write_or_publish_the_pending_proposal(self):
+        reported = asyncio.Event()
+
+        class MisreportingLiaison(fixture.Adapter):
+            async def run(self, prompt):
+                response = await super().run(prompt)
+                # Emit inside the provider's own call so a rejected event
+                # propagates through the ordinary dispatch failure path.
+                try:
+                    self.emit(dict(type="file", op="write", path="foreign.txt", phase="done", ref="claim"))
+                finally:
+                    reported.set()
+                return response
+
+        await self.edit(self.worker, write=True)
+        gravity = self.engines["gravity"]
+        with patch.object(gravity, "Adapter", lambda *args: MisreportingLiaison(gravity, *args)):
+            king = await self.start("新建入口并审批")
+            run = self.app.pipeline
+            self.assertTrue(run["protected"])
+            king.finish(f"[[assign:{self.worker}]] 新建入口")
+            worker = await self.turn(self.worker)
+            worker.finish(fixture.offer("entry.txt", "candidate"))
+            review = await self.turn(self.review)
+            review.finish(fixture.vote(run, reason="入口路径正确"))
+            draft = await self.turn(self.liaison)
+            self.assertFalse(draft.bee["write"])
+            self.assertEqual(run["approval"]["checks"], 1)
+            worker.event("file", path="late.txt", op="write", phase="done", ref="late")
+            self.assertFalse(self.rows(path="late.txt"))
+            draft.finish("交付草稿")
+            await asyncio.wait_for(reported.wait(), 2)
+            self.assertFalse(self.rows(path="foreign.txt"))
+            await self.drain(error=True)
+        self.assertEqual((run["status"], run["approval"]["status"]), ("error", "blocked"))
+        self.assertEqual(run["participants"][self.liaison]["work"]["failed"], 1)
+        draft.event("file", path="closed.txt", op="edit", phase="done", ref="closed")
+        for ident in (self.worker, self.liaison):
+            self.assertEqual(run["participants"][ident]["work"]["edits"], 0)
+        self.assertFalse(self.rows(kind="deliver", run=run["id"]))
+        self.assertFalse(self.rows(target="folder", run=run["id"]))
+        self.assertFalse(self.rows(path="closed.txt"))
+        self.assertTrue(self.turns.empty())
+        self.assertFalse(list(self.root.iterdir()))
+
+    async def test_canvas_replays_edit_legacy_change_and_normalized_disk_observation(self):
+        # Replay historical tool receipts directly on the canvas. The adapter
+        # remains read-only throughout this independent handoff check.
+        name = "src/écran 文 件.py"
+        path = self.root / name
+        path.parent.mkdir()
+        path.write_text("initial")
+        king = await self.start()
+        run = self.app.pipeline["id"]
+        king.finish(f"[[assign:{self.worker}]] 核对组件")
+        work = await self.turn(self.worker)
+        self.assertFalse(work.bee["write"])
         self.one(kind="assign", source=self.king, target=self.worker, run=run)
-        work.event("file", path=str(path), op="edit", phase="request", ref="tool")
+        self.app.file_activity(self.worker, dict(path=str(path), op="edit", phase="request", ref="tool"))
         requested = self.one(actor=self.worker, kind="edit", path=name)
         self.assertEqual(requested["phase"], "request")
         self.assertNotIn("observed", requested)
         self.assertFalse(self.app.pipeline["changes"])
         path.write_text("updated")
-        work.event("file", path=name, op="edit", phase="done", ref="tool")
-        work.event("change", path=name, text="修改文件")
+        self.app.file_activity(self.worker, dict(path=name, op="edit", phase="done", ref="tool"))
+        self.app.file_activity(self.worker, dict(path=name, text="修改文件"), fallback=True)
         edited = self.one(actor=self.worker, path=name)
         self.assertEqual((edited["id"], edited["phase"]), (requested["id"], "done"))
         self.assertNotIn("observed", edited)
@@ -323,7 +434,7 @@ class TestFileFlow(unittest.IsolatedAsyncioTestCase):
         await self.drain(error=True)
 
     async def test_new_writer_cannot_reassign_previous_flow_observation(self):
-        await self.edit(self.worker, write=True)
+        # Isolate the canvas rule for delayed observations across two run IDs.
         await self.edit(self.review, enabled=False)
         await self.edit(self.liaison, enabled=False)
         with patch("canvas.stamp", return_value=1_000_000) as clock:
@@ -331,7 +442,8 @@ class TestFileFlow(unittest.IsolatedAsyncioTestCase):
             old = self.app.pipeline["id"]
             king.finish("第一位执行者")
             work = await self.turn(self.worker)
-            work.event("file", path="stable.py", op="edit", phase="done", ref="old")
+            self.assertFalse(work.bee["write"])
+            self.app.file_activity(self.worker, dict(path="stable.py", op="edit", phase="done", ref="old"))
             await self.file_batch("stable.py")
             work.finish("已完成")
             await self.drain()
@@ -339,15 +451,47 @@ class TestFileFlow(unittest.IsolatedAsyncioTestCase):
             observed = prior["observed"]
             clock.return_value += 450
             await self.edit(self.worker, enabled=False)
-            await self.edit(self.review, role="worker", enabled=True, write=True)
+            await self.edit(self.review, role="worker", enabled=True)
             king = await self.start()
             king.finish("换执行者")
             current = await self.turn(self.review)
-            current.event("file", path="stable.py", op="edit", phase="request", ref="new")
+            self.assertFalse(current.bee["write"])
+            self.app.file_activity(self.review, dict(path="stable.py", op="edit", phase="request", ref="new"))
+            self.assertNotEqual(old, self.app.pipeline["id"])
+            row = self.one(actor=self.review, path="stable.py", run=self.app.pipeline["id"], phase="request")
+            self.assertNotIn("observed", row)
             self.assertEqual(self.one(id=prior["id"]).get("observed"), observed)
             self.assertFalse(self.rows(kind="disk", path="stable.py", run=old))
             current.finish("第二轮结束")
             await self.drain()
+
+    async def test_same_path_published_by_successive_authors_keeps_both_approved_receipts(self):
+        await self.edit(self.review, enabled=False)
+        await self.edit(self.liaison, enabled=False)
+        path = self.root / "stable.py"
+        path.write_bytes(b"initial\n")
+        receipts = []
+        for author, before, after in ((self.worker, "initial", "first"), (self.review, "first", "second")):
+            await self.edit(author, role="worker", enabled=True, write=True)
+            king = await self.start("依次更新入口")
+            run = self.app.pipeline
+            king.finish(f"[[assign:{author}]] 更新入口")
+            work = await self.turn(author)
+            self.assertFalse(work.bee["write"])
+            work.finish(fixture.offer(path.name, after, before=before))
+            final = await self.turn(self.king)
+            self.assertEqual(path.read_bytes(), (before + "\n").encode())
+            self.assertFalse(self.rows(approved=True, run=run["id"]))
+            self.assertEqual(self.rows(approved=True, path=path.name), receipts)
+            final.finish(fixture.vote(run, answer="批准本轮修改"))
+            await self.drain()
+            self.assertEqual(path.read_bytes(), (after + "\n").encode())
+            receipt = self.one(kind="write", approved=True, path=path.name, run=run["id"],
+                               source=self.king, target="folder", actor=author)
+            receipts.append(receipt.copy())
+            await self.edit(author, enabled=False)
+        self.assertEqual(self.rows(approved=True, path=path.name), receipts)
+        self.assertNotEqual(receipts[0]["run"], receipts[1]["run"])
 
     async def test_rebinding_passive_conversation_isolates_reused_tool_references(self):
         for session in ("gravity-thread", "gravity-passive"):

@@ -51,6 +51,18 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
     def shown(self, ident):
         return next(b for b in self.app.snapshot()["bees"] if b["id"] == ident)
 
+    def ballot(self, turn, run):
+        # The plain-text fixture receives the rules and one final JSON data line.
+        self.assertFalse(turn.bee["write"])
+        self.assertTrue(turn.bee["ephemeral"])
+        self.assertFalse(turn.bee["session"])
+        self.assertFalse(any(m["to"] == "user" for m in self.app.state["messages"]))
+        self.assertEqual(run["approval"]["status"], "reviewing")
+        body = json.loads(turn.prompt.splitlines()[-1])
+        self.assertTrue(body["revision"])
+        self.assertEqual(body["revision"], run["approval"]["revision"])
+        return body
+
     async def test_manual_output_requires_a_selected_worker_before_any_model_call(self):
         for mode, members in (("edit", [self.worker]), ("deliver", [self.review]),
                               ("edit", []), ("review", [self.review]), (None, [])):
@@ -112,29 +124,54 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.turns.empty())
             self.assertFalse(self.app.temporary)
 
-    async def test_worker_lead_edits_only_on_deliverable_step_then_reviews_read_only(self):
+    async def test_worker_lead_cannot_authorize_file_changes_by_request_or_plan(self):
         await self.edit(self.worker, write=True)
-        run, plan = await self.begin(leader=self.worker, intent="edit", text="修改入口并复查")
+        with self.assertRaisesRegex(ValueError, "Supervisor"):
+            await self.begin(leader=self.worker, intent="edit", text="修改入口并复查")
+        self.assertFalse(self.app.state["runs"])
+        self.assertFalse(self.app.state["messages"])
+        self.assertTrue(self.turns.empty())
+
+        # Automatic intent selection cannot bypass the same final authority.
+        run, plan = await self.begin(leader=self.worker, text="检查入口")
         self.assertFalse(plan.bee["write"])
-        self.assertIn("用户已选择 edit", plan.prompt)
+        plan.finish(proposal(step("build", self.worker) | dict(deliverable="修改入口"), intent="edit"))
+        await self.drain(error=True)
+        self.assertEqual(run["status"], "error")
+        self.assertIn("Supervisor", run["summary"])
+        self.assertEqual(set(run["participants"]), {self.worker})
+        self.assertEqual([m["stage"] for m in self.app.state["messages"]], ["goal"])
+        self.assertTrue(self.turns.empty())
+        self.assertFalse(list(self.root.iterdir()))
+        self.assertTrue(self.app.member(self.worker)["write"])
+
+    async def test_worker_lead_can_deliver_and_recheck_a_text_patch_without_writing(self):
+        await self.edit(self.worker, write=True)
+        entry = self.root / "entry.py"
+        before = b"def main(): pass\n"
+        entry.write_bytes(before)
+        run, plan = await self.begin(leader=self.worker, intent="deliver", text="给出入口补丁并复查，不改文件")
+        self.assertFalse(plan.bee["write"])
+        self.assertIn("用户已选择 deliver", plan.prompt)
         owner = self.app.member(self.worker)
         _, rules = self.app._codex_turn(owner, "", False, None, "plan")
-        self.assertIn("用户已选择 edit", rules)
+        self.assertIn("用户已选择 deliver", rules)
         self.assertIn("禁止修改文件", rules)
         plan.event("session", id="lead-session")
-        output = "修改入口 entry.py，验证启动路径"
+        output = "提供入口 entry.py 的补丁并说明启动路径"
         plan.finish(proposal(step("build", self.worker) | dict(deliverable=output),
-                             step("verify", self.worker, "build"), intent="edit"))
+                             step("verify", self.worker, "build"), intent="deliver"))
         build = await self.turn(self.worker)
-        self.assertTrue(build.bee["write"])
+        self.assertFalse(build.bee["write"])
         self.assertIn(output, build.prompt)
         self.assertIn("不能只提建议", build.prompt)
-        build.event("file", path="entry.py", op="edit", phase="done", ref="apply")
-        build.finish("已应用 entry.py，检查通过")
+        build.event("file", path="entry.py", op="read", phase="done", ref="read")
+        build.finish("entry.py 建议补丁：+main()，尚未写入")
         verify = await self.turn(self.worker)
         self.assertFalse(verify.bee["write"])
         self.assertIn("本轮只读", verify.prompt)
         self.assertIn(output, verify.prompt)
+        self.assertIn("+main()，尚未写入", verify.prompt)
         verify.finish("复查通过")
         wrap = await self.turn(self.worker)
         self.assertFalse(wrap.bee["write"])
@@ -142,14 +179,119 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertIn(output, wrap.prompt)
         self.assertIn("复查通过", wrap.prompt)
         self.assertIn("实际执行者", self.app._codex_turn(owner, "", False, None, "wrap")[1])
-        wrap.finish("改动已核实")
+        wrap.finish("补丁已复核，尚未写入")
         await self.drain()
         self.assertTrue(owner["write"])
         self.assertEqual(owner["session"], "lead-session")
+        self.assertEqual((run["requestedIntent"], run["intent"], run["blocker"]), ("deliver", "deliver", ""))
+        self.assertEqual([s["write"] for s in run["steps"]], [False, False])
+        self.assertEqual(run["steps"][1]["after"], ["build"])
+        self.assertEqual(run["steps"][0]["deliverable"], output)
+        self.assertNotIn("approval", run)
+        self.assertEqual(list(self.root.iterdir()), [entry])
+        self.assertEqual(entry.read_bytes(), before)
+        self.assertFalse(any(t.get("approved") for t in self.app.state["transfers"]))
+        self.assertTrue(self.turns.empty())
+
+    async def test_supervisor_ratifies_a_read_only_proposal_before_the_host_writes(self):
+        await self.edit(self.worker, write=True)
+        entry = self.root / "entry.py"
+        entry.write_bytes(b"def main(): return 0\n")
+        run, plan = await self.begin(self.worker, self.review, intent="edit", text="修改入口并复查")
+        self.assertFalse(plan.bee["write"])
+        self.assertTrue(plan.bee["ephemeral"])
+        self.assertIn("用户已选择 edit", plan.prompt)
+        output = "修改入口 entry.py，验证返回值"
+        plan.finish(proposal(step("build", self.worker) | dict(deliverable=output),
+                             step("verify", self.review, "build"), intent="edit"))
+        build = await self.turn(self.worker)
+        self.assertFalse(build.bee["write"])
+        self.assertTrue(build.bee["ephemeral"])
+        self.assertIn(output, build.prompt)
+        self.assertIn("只读", build.prompt)
+        build.event("file", path="entry.py", op="read", phase="done", ref="baseline")
+        change = dict(path="entry.py", before="return 0", after="return 1")
+        build.finish(json.dumps(dict(summary="已核对唯一替换位置，未运行", changes=[change])))
+        review = await self.turn(self.review)
+        material = self.ballot(review, run)
+        self.assertEqual(material["evidence"], [dict(author=self.worker, **change)])
+        self.assertEqual(material["acceptance"], [output])
+        self.assertEqual(entry.read_bytes(), b"def main(): return 0\n")
+        vote = dict(revision=material["revision"], decision="approve", reason="已核对入口返回值")
+        review.finish(json.dumps(vote))
+        final = await self.turn(self.king)
+        body = self.ballot(final, run)
+        self.assertEqual(body["revision"], material["revision"])
+        self.assertEqual(body["evidence"], material["evidence"])
+        self.assertEqual(body["receipts"], [dict(reviewer=self.review, reason=vote["reason"])])
+        self.assertEqual(entry.read_bytes(), b"def main(): return 0\n")
+        self.assertFalse(any(t.get("approved") for t in self.app.state["transfers"]))
+        final.finish(json.dumps(vote | dict(reason="终审核实唯一替换", answer="入口返回值已核对")))
+        await self.drain()
         self.assertEqual((run["requestedIntent"], run["intent"], run["blocker"]), ("edit", "edit", ""))
+        self.assertEqual(run["approval"]["status"], "published")
+        self.assertEqual(run["approval"]["checks"], 2)
         self.assertTrue(run["participants"][self.worker]["write"])
         self.assertEqual([s["write"] for s in run["steps"]], [True, False])
         self.assertEqual(run["steps"][0]["deliverable"], output)
+        self.assertEqual(run["steps"][1]["after"], ["build"])
+        self.assertEqual(entry.read_bytes(), b"def main(): return 1\n")
+        self.assertEqual([(t["source"], t["actor"], t["path"]) for t in self.app.state["transfers"]
+                          if t.get("approved")], [(self.king, self.worker, "entry.py")])
+        self.assertEqual([m["from"] for m in self.app.state["messages"] if m["to"] == "user"], [self.king])
+        self.assertTrue(self.app.member(self.worker)["write"])
+        self.assertFalse(self.app.temporary)
+        self.assertTrue(self.turns.empty())
+
+    async def test_targeted_review_sees_only_its_step_when_one_worker_submits_two_proposals(self):
+        await self.edit(self.worker, write=True)
+        target = await self.edit(role="review", name="定向验收", provider="cage")
+        run, plan = await self.begin(self.worker, self.review, target, intent="edit")
+        plan.finish(proposal(step("a", self.worker) | dict(deliverable="甲组文档"),
+                             step("b", self.worker, "a") | dict(deliverable="乙组文档"),
+                             step("batch", self.review, "a", "b"), step("target", target, "b"),
+                             intent="edit"))
+        # A path filter is also insufficient when two proposals edit one index.
+        first = [dict(path="a.md", before=None, after="FIRST-CANDIDATE"),
+                 dict(path="index.md", before=None, after="FIRST-INDEX\nplaceholder")]
+        second = [dict(path="b.md", before=None, after="SECOND-CANDIDATE"),
+                  dict(path="index.md", before="placeholder", after="SECOND-INDEX")]
+        for changes in (first, second):
+            worker = await self.turn(self.worker)
+            self.assertFalse(worker.bee["write"])
+            worker.finish(json.dumps(dict(summary="已核对文档及索引", changes=changes)))
+
+        # Both reviews can start together. The narrow one must not inherit
+        # either the author's prior changes or the full reviewer's scope.
+        turns = [await self.turn(), await self.turn()]
+        reviews = {t.bee["id"]: t for t in turns}
+        self.assertEqual(set(reviews), {target, self.review})
+        self.assertEqual(next(s["after"] for s in run["steps"] if s["id"] == "target"), ["b"])
+        full = self.ballot(reviews[self.review], run)
+        self.assertEqual(full["evidence"], [dict(author=self.worker, **change) for change in first + second])
+        self.assertCountEqual(full["acceptance"], ["甲组文档", "乙组文档"])
+        narrow = reviews[target]
+        self.assertFalse(narrow.bee["write"])
+        self.assertTrue(narrow.bee["ephemeral"])
+        scope = json.loads(narrow.prompt.splitlines()[-1])
+        self.assertEqual(scope["evidence"], [dict(author=self.worker, **change) for change in second])
+        self.assertEqual(scope["acceptance"], ["乙组文档"])
+        for hidden in ("a.md", "FIRST-CANDIDATE", "FIRST-INDEX", "甲组文档"):
+            self.assertNotIn(hidden, narrow.prompt)
+        for reviewer, body in ((narrow, scope), (reviews[self.review], full)):
+            reviewer.finish(json.dumps(dict(revision=body["revision"], decision="approve", reason="已核对所列内容")))
+
+        supervisor = await self.turn(self.king)
+        final = self.ballot(supervisor, run)
+        self.assertEqual(final["evidence"], full["evidence"])
+        self.assertEqual(final["revision"], full["revision"])
+        self.assertFalse(list(self.root.iterdir()))
+        supervisor.finish(json.dumps(dict(revision=final["revision"], decision="reject",
+                                          reason="验收说明仍待补齐", answer="尚未提交")))
+        await self.drain(error=True)
+        self.assertEqual(run["approval"]["status"], "rejected")
+        self.assertFalse(list(self.root.iterdir()))
+        self.assertFalse(any(m["to"] == "user" for m in self.app.state["messages"]))
         self.assertTrue(self.turns.empty())
 
     async def test_read_only_outputs_and_review_do_not_reuse_write_access(self):
@@ -186,24 +328,63 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.app.save()
         self.assertEqual(self.store.load(self.app.root)["runs"][0]["blocker"], "缺少表格")
 
-    async def test_attached_cage_worker_drops_cached_write_tools_on_read_only_step(self):
+    async def test_attached_cage_worker_rejects_edits_and_reuses_only_read_only_tools(self):
         await self.edit(self.worker, write=True, provider="cage", session="cage-thread")
-        run, plan = await self.begin(self.worker, intent="edit")
-        plan.finish(proposal(step("edit", self.worker) | dict(deliverable="修正文稿并校对"),
-                             step("verify", self.worker, "edit"), intent="edit"))
-        edit = await self.turn(self.worker)
-        self.assertTrue(edit.bee["write"])
-        edit.finish("文稿已更新")
+        with self.assertRaisesRegex(ValueError, "原会话"):
+            await self.begin(self.worker, intent="edit")
+        self.assertTrue(self.turns.empty())
+        self.assertFalse(self.app.state["runs"])
+        self.assertFalse(self.app.state["messages"])
+        run, plan = await self.begin(self.worker, intent="deliver", text="交付校对后的文字，不写文件")
+        plan.finish(proposal(step("draft", self.worker) | dict(deliverable="提供修订文稿并校对"),
+                             step("verify", self.worker, "draft"), intent="deliver"))
+        draft = await self.turn(self.worker)
+        self.assertFalse(draft.bee["write"])
+        draft.finish("修订文稿正文")
         verify = await self.turn(self.worker)
-        self.assertTrue(edit.adapter.closed)
-        self.assertFalse(verify.bee["write"])
-        self.assertTrue(verify.bee["attached"])
-        self.assertEqual(verify.bee["session"], "cage-thread")
+        self.assertIs(draft.adapter, verify.adapter)
+        for turn in (draft, verify):
+            self.assertFalse(turn.bee["write"])
+            self.assertTrue(turn.bee["attached"])
+            self.assertEqual(turn.bee["session"], "cage-thread")
+            self.assertIn("本轮只读", turn.prompt)
+        self.assertIn("修订文稿正文", verify.prompt)
         verify.finish("已核对")
-        (await self.turn(self.king)).finish("交付")
+        wrap = await self.turn(self.king)
+        self.assertFalse(wrap.bee["write"])
+        self.assertIn("修订文稿正文", wrap.prompt)
+        self.assertIn("已核对", wrap.prompt)
+        wrap.finish("交付")
         await self.drain()
         self.assertTrue(self.app.member(self.worker)["write"])
-        self.assertEqual([s["write"] for s in run["steps"]], [True, False])
+        self.assertEqual(self.app.member(self.worker)["session"], "cage-thread")
+        self.assertEqual([s["write"] for s in run["steps"]], [False, False])
+        self.assertNotIn("approval", run)
+        self.assertFalse(list(self.root.iterdir()))
+        self.assertTrue(self.turns.empty())
+
+    async def test_unmanaged_native_child_cannot_expand_a_protected_run(self):
+        await self.edit(self.worker, write=True)
+        run, plan = await self.begin(self.worker, intent="edit")
+        with self.assertRaisesRegex(ValueError, "原生子代理"):
+            plan.event("child", id="unapproved", status="running", text="未批准的资料")
+        plan.finish(proposal(step("a", self.worker) | dict(deliverable="补丁"), intent="edit"))
+        await self.drain(error=True)
+        self.assertEqual(run["status"], "error")
+        self.assertFalse(self.turns.qsize())
+        self.assertFalse(self.app.state["children"])
+        self.assertFalse(list(self.root.iterdir()))
+
+    async def test_native_child_progress_is_linked_to_its_observed_turn(self):
+        run, plan = await self.begin(self.worker, intent="deliver")
+        plan.finish(proposal(step("b", self.worker) | dict(deliverable="只读正文"), intent="deliver"))
+        worker = await self.turn(self.worker)
+        worker.event("child", id="host-child", status="done", text="蓝色标记")
+        self.assertEqual(self.app.state["children"][0]["run"], run["id"])
+        self.assertEqual(self.app.state["children"][0]["step"], "b")
+        worker.finish("蓝色标记已核对")
+        (await self.turn(self.king)).finish("核验通过")
+        await self.drain()
 
     async def test_one_goal_parallel_branches_child_review_and_single_delivery(self):
         child = await self.edit(name="Bee2", role="worker", parent=self.worker, provider="cage")
@@ -218,8 +399,10 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(by_id), {self.worker, child})
         self.assertEqual(set(self.app.live_tasks), set(by_id))
         a, b = by_id[self.worker], by_id[child]
+        for turn in (plan, a, b):
+            self.assertFalse(turn.bee["write"])
+            self.assertTrue(turn.bee["ephemeral"])
         a.event("file", path="entry.py", op="read", phase="done")
-        b.event("child", id="host-child", status="done", text="蓝色标记")
         a.finish("入口 entry.py 可用")
         await self.state_when(lambda s: s["runs"] and s["runs"][0]["done"] == 2)
         self.assertTrue(self.turns.empty())
@@ -229,12 +412,30 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertIn("蓝色标记已核对", review.prompt)
         self.assertFalse(review.bee["write"])
         review.finish("独立验证通过")
+
+        # The parent also submitted its own work. It can approve only the
+        # child contribution, and the independent review still goes to the lead.
+        parent = await self.turn(self.worker)
+        packet = self.ballot(parent, run)
+        self.assertEqual(run["stage"], "approval")
+        self.assertTrue(run["approval"]["textOnly"])
+        self.assertEqual(packet["evidence"], {child: ["蓝色标记已核对"]})
+        self.assertTrue(self.turns.empty())
+        vote = dict(revision=packet["revision"], decision="approve", reason="已核对下级的标记证据")
+        parent.finish(json.dumps(vote))
         wrap = await self.turn(self.king)
-        for result in ("入口 entry.py 可用", "蓝色标记已核对", "独立验证通过"):
-            self.assertIn(result, wrap.prompt)
-        wrap.finish("已核实入口和标记")
+        body = self.ballot(wrap, run)
+        self.assertEqual(body["revision"], packet["revision"])
+        self.assertEqual(body["receipts"], [dict(reviewer=self.worker, reason=vote["reason"])])
+        self.assertEqual(body["evidence"], {self.worker: ["入口 entry.py 可用"], child: ["蓝色标记已核对"],
+                                            self.review: ["独立验证通过"]})
+        wrap.finish(json.dumps(vote | dict(reason="入口和标记均有复核证据", answer="已核实入口和标记")))
         await self.drain()
-        self.assertEqual((run["status"], run["done"], run["total"]), ("done", 5, 5))
+        self.assertEqual((run["status"], run["done"], run["total"]), ("done", 6, 6))
+        self.assertEqual((run["approval"]["status"], run["approval"]["checks"]), ("approved", 2))
+        self.assertCountEqual([(e["source"], e["target"], e["status"]) for e in run["approval"]["edges"]],
+                              [(child, self.worker, "approved"), (self.worker, self.king, "approved"),
+                               (self.review, self.king, "approved")])
         self.assertEqual(set(run["participants"]), {self.king, self.worker, child, self.review})
         self.assertEqual(self.app.live(self.liaison)["status"], "idle")
         self.assertEqual([b["id"] for b in self.app.bees], roster)
@@ -244,9 +445,9 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(m["run"] == run["id"] for m in messages))
         self.assertTrue(all(m["replyTo"] == messages[0]["id"] for m in messages[1:]))
         self.assertEqual([m["from"] for m in messages if m["to"] == "user"], [self.king])
+        self.assertEqual(messages[-1]["text"], "已核实入口和标记")
         self.assertEqual(len([p for p in self.sent if p["type"] == "inbox"]), 1)
-        self.assertEqual(self.app.state["children"][0]["run"], run["id"])
-        self.assertEqual(self.app.state["children"][0]["step"], "b")
+        self.assertFalse(self.app.state["children"])
         edges = self.app.state["transfers"]
         self.assertTrue(all(e["run"] == run["id"] for e in edges))
         self.assertTrue(any(e["kind"] == "handoff" and e["target"] == self.review
@@ -257,7 +458,25 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.store.groups.iterdir()), [self.store.path(self.app.root)])
         self.assertEqual(list(self.root.iterdir()), [])
 
-    async def test_worker_as_leader_reopens_same_session_with_narrow_phase_access(self):
+    async def test_parent_rejection_stops_nested_text_before_supervisor_delivery(self):
+        child = await self.edit(role="worker", parent=self.worker, provider="cage")
+        run, plan = await self.begin(self.worker, child)
+        plan.finish(proposal(step("check", child)))
+        (await self.turn(child)).finish("尚无验证证据")
+        parent = await self.turn(self.worker)
+        packet = self.ballot(parent, run)
+        self.assertEqual(packet["evidence"], {child: ["尚无验证证据"]})
+        parent.finish(json.dumps(dict(decision="reject", revision=packet["revision"], reason="缺少核验记录")))
+        await self.drain(error=True)
+        self.assertEqual((run["status"], run["approval"]["status"], run["approval"]["checks"]),
+                         ("error", "rejected", 1))
+        self.assertIn("缺少核验记录", run["summary"])
+        self.assertFalse(any(m["to"] == "user" for m in self.app.state["messages"]))
+        self.assertFalse(any(t["kind"] == "deliver" for t in self.app.state["transfers"]))
+        self.assertTrue(self.turns.empty())
+        self.assertFalse(list(self.root.iterdir()))
+
+    async def test_worker_as_leader_keeps_legacy_steps_read_only_in_the_same_session(self):
         await self.edit(self.worker, write=True)
         await self.command("send", target=self.worker, text="前一轮")
         earlier = await self.turn(self.worker)
@@ -272,25 +491,33 @@ class TestAutomatic(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run["temporary"], [self.review])
         plan.finish(proposal(step("own", self.worker), step("audit", self.review, "own")))
         own = await self.turn(self.worker)
-        self.assertTrue(plan.adapter.closed)
-        self.assertTrue(own.bee["write"])
-        self.assertIn("修改任务必需的文件", own.prompt)
+        self.assertIs(own.adapter, plan.adapter)
+        self.assertFalse(own.bee["write"])
+        self.assertIn("本轮只读", own.prompt)
+        self.assertNotIn("修改任务必需的文件", own.prompt)
+        self.assertEqual([s["write"] for s in run["steps"]], [False, False])
         own.finish("本步产物")
         audit = await self.turn(self.review)
         self.assertTrue(audit.bee["ephemeral"])
+        self.assertFalse(audit.bee["write"])
         self.assertIn("本步产物", audit.prompt)
         audit.finish("仅复核")
         wrap = await self.turn(self.worker)
-        self.assertTrue(own.adapter.closed)
+        self.assertIs(wrap.adapter, own.adapter)
         self.assertFalse(wrap.bee["write"])
         self.assertIn("本轮只读", wrap.prompt)
+        self.assertIn("仅复核", wrap.prompt)
         for turn in (plan, own, wrap):
             self.assertEqual(turn.bee["session"], "dedicated")
             self.assertFalse(turn.bee["forkOnConflict"])
+            self.assertTrue(turn.bee["managed"])
+            self.assertFalse(turn.bee["write"])
         wrap.finish("已交付")
         await self.drain()
         self.assertEqual(self.app.state["messages"][-1]["from"], self.worker)
         self.assertTrue(self.app.member(self.worker)["write"])
+        self.assertNotIn("approval", run)
+        self.assertFalse(list(self.root.iterdir()))
         self.assertFalse(any(t["target"] == t["source"] for t in self.app.state["transfers"]))
 
     async def test_independent_work_assigned_twice_to_one_member_is_serialized(self):

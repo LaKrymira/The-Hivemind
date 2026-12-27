@@ -1,17 +1,18 @@
-"""Read the public stable release on desktop lifecycle events, never from agent prompts."""
+"""Read the public stable release on desktop events or a foreground deadline."""
 from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-import http.client
 import json
 import re
 import ssl
 import stat
 import threading
 
-from common import atomic, stamp
-from https_client import verified_context
+from common import atomic, stamp, check
+from downloads import Downloads, edition, saved_asset
+from packages import select_asset
+from https_client import verified_context, github_connection
 from winpaths import is_link_like
 
 
@@ -71,13 +72,13 @@ def _retry_time(response):
 
 
 def _download(etag):
-    # Deliberately independent of gh, keychains, agent environments, proxies,
-    # cookies, project paths and the release's HTML, assets or download URLs.
+    # Deliberately independent of gh, keychains, agent environments,
+    # cookies, project paths and any HTML or download URLs in the release.
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "The-Hivemind-Update-Check",
                "X-GitHub-Api-Version": "2026-03-10", "Connection": "close"}
     if _etag(etag):
         headers["If-None-Match"] = etag
-    with closing(http.client.HTTPSConnection(HOST, timeout=7, context=verified_context())) as client:
+    with closing(github_connection(HOST, timeout=8, context=verified_context())) as client:
         client.request("GET", ENDPOINT, headers=headers)
         with client.getresponse() as reply:
             if reply.status == 304 and "If-None-Match" in headers:
@@ -103,7 +104,8 @@ def _download(etag):
     latest = normalized(data.get("tag_name"))
     if not latest:
         raise UpdateError("invalid")
-    return latest, token
+    asset = select_asset(data, latest, edition())
+    return (latest, token, asset) if asset else (latest, token)
 
 
 async def read_github(etag):
@@ -142,10 +144,11 @@ async def read_github(etag):
 
 
 class ReleaseUpdates:
-    """Account-independent, per-installation state. No periodic timers or file watches."""
+    """Per-installation state with at most one foreground deadline, independent of accounts."""
 
     def __init__(self, directory, changed, reader=None):
         self.path = directory / "updates.json"
+        self.packages = Downloads(directory, lambda: self.changed(self.public))
         self.changed = changed
         self.reader = reader
         self.current = ""
@@ -153,6 +156,8 @@ class ReleaseUpdates:
         self.latest = self.etag = self.error = ""
         self.checked_at = self.attempt = self.retry_at = 0
         self.task = None
+        self._deadline = None
+        self._foreground = True
         self.closed = self.manual = False
 
     def start(self, version, offline=False):
@@ -183,6 +188,7 @@ class ReleaseUpdates:
             self.error = "save"
             return
         self.automatic = data["automatic"]
+        self.packages.automatic = self.automatic and data.get("autoDownload") is True
         now = stamp()
 
         def timestamp(key, limit=now):
@@ -195,6 +201,12 @@ class ReleaseUpdates:
         if latest and checked:
             self.latest, self.checked_at = latest, checked
             self.etag = _etag(data.get("etag"))
+            available = compare(self.current, latest) == "available"
+            asset = saved_asset(data.get("asset"), latest) if available else None
+            self.packages.select(asset, available)
+            if available and data.get("edition") != edition():
+                # A cached tag from another host edition lacks the matching ZIP.
+                self.etag = ""
         error = data.get("error")
         if isinstance(error, str) and error in _ERRORS and self.attempt:
             self.error = error
@@ -204,6 +216,8 @@ class ReleaseUpdates:
             if is_link_like(self.path):
                 return False
             atomic(self.path, dict(automatic=self.automatic, latest=self.latest, etag=self.etag,
+                                   autoDownload=self.packages.automatic, edition=edition(),
+                                   asset=self.packages.asset,
                                    checkedAt=self.checked_at, lastAttempt=self.attempt,
                                    retryAt=self.retry_at, error=self.error))
             return True
@@ -216,23 +230,99 @@ class ReleaseUpdates:
         status = "checking" if self.task else "error" if self.error else state
         return dict(current=self.current, latest=self.latest, checkedAt=self.checked_at,
                     automatic=self.automatic, available=state == "available", status=status,
+                    download=self.packages.public,
                     detail=_ERRORS.get(self.error, "") if status == "error" else "")
 
     def set_automatic(self, enabled):
         if type(enabled) is not bool or not self.current or self.closed:
             raise ValueError("更新设置无效。")
         before, self.automatic = self.automatic, enabled
+        auto_download = self.packages.automatic
+        if not enabled:
+            self.packages.automatic = False
         if self.error == "save":
             self.error = ""
         if not self._save():
             self.automatic = before
+            self.packages.automatic = auto_download
             self.error = "save"
-        if (not self.automatic or self.error == "save") and self.task and not self.manual:
-            # Ignore a late callback even if a reader ignores cancellation.
-            self.task.cancel()
-            self.task = None
+        if not self.automatic or self.error == "save":
+            self.packages.cancel(automatic_only=True)
+            self._cancel_deadline()
+            if self.task and not self.manual:
+                # Ignore a late callback even if a reader ignores cancellation.
+                self.task.cancel()
+                self.task = None
         self.changed(self.public)
         return self.automatic and self.error != "save"
+
+    def set_auto_download(self, enabled):
+        check(type(enabled) is bool and self.current and not self.closed and
+              (not enabled or self.automatic and self.reader), "请先开启自动检查更新。")
+        before = self.packages.automatic
+        self.packages.automatic = enabled
+        if not self._save():
+            self.packages.automatic = before
+            self.changed(self.public)
+            raise ValueError(_ERRORS["save"])
+        if not enabled:
+            self.packages.cancel(automatic_only=True)
+        self.changed(self.public)
+        if enabled and self.packages.asset and self._automatic_allowed() and not self.error:
+            self.packages.request(automatic=True)
+
+    def download(self, reveal=None):
+        check(not self.closed and self.current and self.reader and not self.task and
+              self.latest and compare(self.current, self.latest) == "available",
+              "当前没有可下载的更新，请先检查版本。")
+        self.packages.request(reveal=reveal)
+
+    def set_foreground(self, active):
+        self._foreground = active
+        if active:
+            self.request()
+            if (not self.task and self._automatic_allowed() and not self.error
+                    and self.packages.status == "ready" and self.packages.automatic):
+                self.packages.request(automatic=True)
+        else:
+            # Let a request already on the wire populate the cache. Its result
+            # cannot arm another deadline while the window is in the background.
+            self._cancel_deadline()
+
+    def _cancel_deadline(self):
+        if self._deadline:
+            self._deadline.cancel()
+            self._deadline = None
+
+    def _due(self, now, *, unattended=False):
+        due = self.retry_at if now < self.retry_at <= now + DAY else 0
+        if 0 < self.checked_at <= now:
+            due = max(due, self.checked_at + DAY)
+        if self.error and 0 < self.attempt <= now:
+            # A foreground event can retry after the original cooldown. Never
+            # turn an offline window into a half-hourly network poller.
+            due = max(due, self.attempt + (DAY if unattended else RETRY))
+        return due
+
+    def _automatic_allowed(self):
+        return (self._foreground and self.automatic and self.error != "save"
+                and self.current and self.reader and not self.closed)
+
+    def _schedule(self, now):
+        if self._deadline or self.task or not self._automatic_allowed():
+            return
+        delay = self._due(now, unattended=True) - now
+        if delay > 0:
+            self._deadline = asyncio.get_running_loop().call_later(delay / 1000, self._on_due)
+
+    def _on_due(self):
+        self._deadline = None
+        # A monotonic timer may be early after a wall-clock adjustment.
+        now = stamp()
+        if self._due(now, unattended=True) > now:
+            self._schedule(now)
+        else:
+            self.request()
 
     def request(self, *, manual=False):
         if not self.current or self.closed or self.task:
@@ -243,26 +333,28 @@ class ReleaseUpdates:
                 self.changed(self.public)
             return
         now = stamp()
-        if now < self.retry_at <= now + DAY:
-            if manual:
-                self.error = "limited"
-                self.changed(self.public)
+        if manual and now < self.retry_at <= now + DAY:
+            self.error = "limited"
+            self.changed(self.public)
             return
         if not manual:
-            if not self.automatic or self.error == "save":
+            if not self._automatic_allowed():
                 return
-            base, delay = (self.attempt, RETRY) if self.error else (self.checked_at, DAY)
-            if base and 0 <= now - base < delay:
+            if self._due(now) > now:
+                self._schedule(now)
                 return
+        self._cancel_deadline()
         self.manual = manual
         self.task = asyncio.create_task(self._run())
         self.changed(self.public)
 
     async def _run(self):
         try:
-            latest, etag = await self.reader(self.etag)
+            result = await self.reader(self.etag)
+            latest, etag = result[:2]
+            asset = saved_asset(result[2], normalized(latest)) if len(result) == 3 else None
             if latest is None and self.latest and self.etag:
-                latest = self.latest
+                latest, asset = self.latest, self.packages.asset
             if not normalized(latest):
                 raise UpdateError("invalid")
             error, retry_at = "", 0
@@ -278,13 +370,19 @@ class ReleaseUpdates:
         if not error:
             self.latest, self.etag = normalized(latest), _etag(etag)
             self.checked_at = self.attempt
+            self.packages.select(asset, compare(self.current, self.latest) == "available")
         # An unavailable cache must never interfere with the workspace.
         self._save()
+        self._schedule(self.attempt)
         self.changed(self.public)
+        if not error and self.packages.asset and self._automatic_allowed():
+            self.packages.request(automatic=True)
 
     async def close(self):
         self.closed = True
+        self._cancel_deadline()
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
+        await self.packages.close()

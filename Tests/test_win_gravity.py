@@ -63,6 +63,48 @@ class Protocol(unittest.TestCase):
         self.assertNotIn(CID, str(self.out))
         self.assertNotIn("session", [e["type"] for e in self.out])
 
+    def test_cache_accounting_accepts_separate_and_inclusive_input(self):
+        # The first row is the cache-heavy step in Google's headless docs.
+        for raw, cached, out, total, expected in (
+                (278, 30214, 4, 282, (30492, 30496)),
+                (278, 30214, 4, None, (30492, 30496)),
+                (25, 10, 4, 39, (35, 39)),
+                (25, 10, 4, 29, (25, 29)),
+                (0, 0, 4, 4, (0, 4))):
+            with self.subTest(raw=raw, total=total):
+                self.out.clear()
+                stream = gravity._Stream(self.root, self.cwd, self.out.append)
+                rows = events(self.cwd, self.root)
+                rows[-1]["result"]["usage"] = dict(input_tokens=raw, output_tokens=out,
+                    cache_read_tokens=cached, total_tokens=total, thinking_tokens=3,
+                    total_cost_usd=9, private="NOT_PUBLIC")
+                for row in rows:
+                    stream(row)
+                stream.finish()
+                self.assertEqual([e for e in self.out if e["type"] == "usage"], [
+                    dict(type="usage", scope="turn", input=expected[0], cached=cached,
+                         output=out, total=expected[1], model=MODEL)])
+
+    def test_step_evidence_never_adds_repeated_or_partial_updates_to_final_usage(self):
+        for complete in (False, True):
+            self.out.clear()
+            stream = gravity._Stream(self.root, self.cwd, self.out.append)
+            rows = events(self.cwd, self.root)
+            stream(rows[0])
+            for index, raw, cached, output in [(1, 1000, 0, 60), (2, 32, 700, 4), (2, 32, 700, 4)]:
+                if not complete and index == 1:
+                    continue
+                stream(dict(event="step_update", step_update=dict(conversation_id=CID,
+                            step_type="agent_response", step_index=index, state="DONE", usage=dict(
+                                input_tokens=raw, cache_read_tokens=cached, output_tokens=output))))
+            rows[-1]["result"]["usage"] = dict(input_tokens=1032, cache_read_tokens=700,
+                                               output_tokens=64, total_tokens=1096)
+            stream(rows[-1])
+            stream.finish()
+            self.assertEqual([e for e in self.out if e["type"] == "usage"], [
+                dict(type="usage", scope="turn", input=1732 if complete else 1032,
+                     cached=700, output=64, total=1796 if complete else 1096, model=MODEL)])
+
     def test_malformed_or_cross_turn_events_are_never_delivered(self):
         for case in ("unconfirmed", "duplicate", "foreign", "missing", "permission", "wrong-root",
                      "error", "empty", "wrong-count", "no-init", "non-object"):
@@ -98,6 +140,87 @@ class Protocol(unittest.TestCase):
                     stream.finish()
                 self.assertNotIn("NOT_PUBLIC", str(error.exception) + str(self.out))
                 self.assertNotIn("usage", [e["type"] for e in self.out])
+
+    def test_managed_native_dispatch_latches_before_forwarding_a_response(self):
+        child = dict(conversation_id="115bf9fa-8807-44bd-bf68-345fe33c94db",
+                     role="NOT_PUBLIC", type_name="research", log_uri="NOT_PUBLIC",
+                     workspace_uris=["NOT_PUBLIC"])
+        for extra in (dict(subagent_info=dict(subagents=[child])),
+                      dict(subagent_info=dict(subagents=["NOT_PUBLIC"])),
+                      dict(subagent_info=dict(conversation_id=child["conversation_id"])),
+                      dict(subagents=[child]), dict(tool_name="invoke_subagent"),
+                      dict(tool_info=dict(name="invoke_subagent", parameters={"Subagents": [child]})),
+                      dict(step_type="invoke_subagent")):
+            with self.subTest(fields=list(extra)):
+                self.out.clear()
+                def guard(event):
+                    self.out.append(event)
+                    if event["type"] == "child":
+                        raise ValueError("NOT_PUBLIC")
+
+                stream = gravity._Stream(self.root, self.cwd, guard, managed=True)
+                rows = events(self.cwd, self.root)
+                stream(rows[0])
+                rows[-2]["step_update"].update(extra, text_delta="NOT_PUBLIC")
+                for action in (lambda: stream(rows[-2]), lambda: stream(rows[-1]), stream.finish):
+                    with self.assertRaisesRegex(gravity.Problem, "原生子代理") as failure:
+                        action()
+                    self.assertNotIn("NOT_PUBLIC", str(failure.exception))
+                self.assertEqual([e["type"] for e in self.out], ["status", "child"])
+                self.assertNotIn(child["conversation_id"], str(self.out))
+                self.assertNotIn("NOT_PUBLIC", str(self.out))
+
+    def test_empty_subagent_fields_and_usage_only_do_not_change_receipt(self):
+        for details in (None, {}, [], {"subagents": []}, {"subagents": [], "count": 1},
+                        {"total_tokens": 15}, {"subagents": [{"input_tokens": 4}]},
+                        {"subagent_count": 3, "usage": {"total_tokens": 5}}):
+            with self.subTest(details=details):
+                self.out.clear()
+                stream = gravity._Stream(self.root, self.cwd, self.out.append, managed=True)
+                rows = events(self.cwd, self.root)
+                rows[0]["init"]["tools"].append("invoke_subagent")
+                rows[2]["step_update"]["subagent_info"] = details
+                rows.insert(2, dict(event="step_update", step_update=dict(
+                    step_type="tool", step_index=0, conversation_id=CID, subagent_info=details)))
+                rows[-2]["step_update"].update(text_delta="invoke_subagent", subagent_info=details)
+                rows[-1]["result"].update(subagent_info=details,
+                                          usage=USAGE | {"subagents": [{"id": "NOT_PUBLIC"}]})
+                for row in rows:
+                    stream(row)
+                self.assertEqual(stream.finish(), "公开答复")
+                self.assertFalse(any(e["type"] == "child" for e in self.out))
+                self.assertEqual([e for e in self.out if e["type"] == "usage"],
+                                 [dict(type="usage", scope="turn", input=25, output=4, total=29,
+                                       cached=10, model=MODEL)])
+
+    def test_native_dispatch_in_receipt_is_rejected_only_for_managed_tasks(self):
+        for managed in (False, True):
+            self.out.clear()
+            stream = gravity._Stream(self.root, self.cwd, self.out.append, managed=managed)
+            rows = events(self.cwd, self.root)
+            stream(rows[0])
+            rows[-1]["result"]["subagent_info"] = dict(subagents=[dict(role="NOT_PUBLIC")])
+            if managed:
+                with self.assertRaisesRegex(gravity.Problem, "原生子代理"):
+                    stream(rows[-1])
+            else:
+                stream(rows[-1])
+                self.assertEqual(stream.finish(), "公开答复")
+            self.assertNotIn("NOT_PUBLIC", str(self.out))
+
+    def test_managed_rejects_permission_changes_and_non_read_tools(self):
+        for key, value in (("agent_mode", "auto"), ("sandbox", False)):
+            rows = events(self.cwd, self.root)
+            rows[0]["init"][key] = value
+            with self.assertRaisesRegex(gravity.Problem, "只读"):
+                gravity._Stream(self.root, self.cwd, self.out.append, managed=True)(rows[0])
+        for name in ("write_to_file", "run_command", "mcp", "send_message"):
+            rows = events(self.cwd, self.root)
+            rows[2]["step_update"]["tool_name"] = name
+            stream = gravity._Stream(self.root, self.cwd, self.out.append, managed=True)
+            stream(rows[0])
+            with self.assertRaisesRegex(gravity.Problem, "只读"):
+                stream(rows[2])
 
     def test_denied_tool_and_sensitive_paths_never_become_success(self):
         rows = events(self.cwd, self.root)
@@ -285,6 +408,29 @@ class Cli(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[args.index("--mode")+1], "accept-edits" if allow else "plan")
             self.assertNotIn("--dangerously-skip-permissions", args)
             self.assertIn("--disable-slash-commands", args)
+
+    async def test_managed_cli_aborts_and_reaps_on_real_child_metadata(self):
+        scenario = events
+
+        def with_child(cwd, root):
+            rows = scenario(cwd, root)
+            rows[2]["step_update"]["subagent_info"] = dict(subagents=[dict(
+                conversation_id="115bf9fa-8807-44bd-bf68-345fe33c94db", role="NOT_PUBLIC")])
+            return rows
+
+        adapter = self.adapter(role="worker", write=True, managed=True)
+        with patch(__name__ + ".events", side_effect=with_child), \
+             patch.object(winjob, "stop", wraps=winjob.stop) as stop:
+            with self.assertRaisesRegex(gravity.Problem, "原生子代理"):
+                await adapter.run("END")
+            stop.assert_awaited_once()
+        await adapter.close()
+        turn, = [a for a in self.calls if "--input-format" in a]
+        self.assertEqual(turn[turn.index("--mode") + 1], "plan")
+        self.assertIn("write_file(*)", json.loads(turn[turn.index("--settings") + 1])["permissions"]["deny"])
+        self.assertTrue(all(p.returncode is not None for p in self.processes))
+        self.assertNotIn("NOT_PUBLIC", str(self.out))
+        self.assertFalse(any(e["type"] in ("delta", "usage", "file") for e in self.out))
 
     async def test_prompt_over_stdin_only_and_no_session_reuse(self):
         adapter = self.adapter(role="worker", write=True, model=MODEL)
