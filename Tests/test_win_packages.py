@@ -257,12 +257,19 @@ class Transfer(unittest.TestCase):
 
     def test_even_matching_sha_does_not_admit_a_malformed_or_unsafe_zip(self):
         stored = archive(data=b"content", stored=True)
-        for data in (b"PK\x03\x04bad", GOOD[:-5], stored.replace(b"content", b"corrupt"),
-                     archive("../unsafe"), archive("/outside"), archive("C:/outside"),
-                     archive("dir\\f"), archive(data=b"")):
-            self.serve(reply(data))
-            self.fails(asset(data), kind="zip")
-            self.assertEqual(list(self.folder.iterdir()), [])
+        # ZipInfo normalises the OS path separator on write. Set the bytes
+        # in both headers after writing, so the invalid case survives Windows.
+        backslash = archive("dir/f").replace(b"dir/f", b"dir\\f")
+        self.assertEqual(backslash.count(b"dir\\f"), 2)
+        cases = {"truncated": b"PK\x03\x04bad", "end record": GOOD[:-5],
+                 "checksum": stored.replace(b"content", b"corrupt"),
+                 "parent": archive("../unsafe"), "absolute": archive("/outside"),
+                 "drive": archive("C:/outside"), "backslash": backslash, "empty": archive(data=b"")}
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                self.serve(reply(data))
+                self.fails(asset(data), kind="zip")
+                self.assertEqual(list(self.folder.iterdir()), [])
         self.assertEqual(list(self.home.iterdir()), [self.folder])
 
     def test_cancel_before_request_during_stream_and_at_last_progress(self):
