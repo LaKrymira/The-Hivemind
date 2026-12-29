@@ -6,15 +6,15 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ![Router、审批树、文件交付与逐轮用量，采用离线示例数据](Docs/The-Hivemind.png)
 
-## 下载 The Hivemind 1.6.0
+## 下载 The Hivemind 1.6.1
 
 | 平台 | 安装包 | 运行条件 |
 | --- | --- | --- |
-| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.0/The-Hivemind-1.6.0-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
-| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.0/The-Hivemind-1.6.0-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen，自带 .NET |
-| Windows · x64 轻量预览版 | [下载 Windows 轻量版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.0/The-Hivemind-1.6.0-win-x64-framework-dependent.zip) | 同上，另需系统安装 .NET 10 Desktop Runtime x64 |
+| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
+| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen，自带 .NET |
+| Windows · x64 轻量预览版 | [下载 Windows 轻量版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-win-x64-framework-dependent.zip) | 同上，另需系统安装 .NET 10 Desktop Runtime x64 |
 
-[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.0) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.0/SHA256SUMS.txt) · [交付检查](Docs/Quality.md)
+[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.1) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/SHA256SUMS.txt) · [交付检查](Docs/Quality.md)
 
 **Mac**　解压后将 `The Hivemind.app` 放入“应用程序”。应用采用本地临时签名，未经 Apple 公证。系统可能拦截下载的应用，也可按下方步骤从源码构建。
 
@@ -22,9 +22,9 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ## 检查软件更新
 
-从 1.5.2 开始，打开 **个性化设置 → 软件更新** 可以查看当前版本、GitHub 最新稳定版和上次成功检查的时间。Mac 也可从 **The Hivemind → 软件更新…** 进入。旧版用户需先手动安装一次 1.5.2 或更新版本。
+从 1.5.2 开始，打开 **个性化设置 → 软件更新** 可以查看当前版本、GitHub 最新稳定版和上次成功检查的时间。Mac 也可从 **The Hivemind → 软件更新…** 进入。1.5.1 及更早版本需要先从发布页手动安装新版。
 
-- **自动检查更新** 默认开启。首次选择 Agent 后、应用启动、回到前台或系统唤醒时按需检查，无需打开工作间。检查成功后 24 小时内不会重复自动查询。一直在前台使用时，1.6.0 会在到期时检查一次。离开前台、休眠或关闭自动检查时取消计时。关闭开关会立即保存，仍可点击 **检查更新**。
+- **自动检查更新** 默认开启。首次选择 Agent 后、应用启动、回到前台或系统唤醒时按需检查，无需打开工作间。检查成功后 24 小时内不会重复自动查询。从 1.6.0 起，一直在前台使用时也会在到期时检查一次。离开前台、休眠或关闭自动检查时取消计时。关闭开关会立即保存，仍可点击 **检查更新**。
 - **自动下载更新** 从 1.6.0 起提供，默认关闭。开启后，检查到新版会按当前平台和独立包或轻量包类型下载一个 ZIP。关闭自动检查也会关闭自动下载。可手动点 **下载更新**、**取消下载** 或 **查看发布页**。
 - 工作台核对文件名、长度、GitHub 提供的 SHA-256 和 ZIP 内容，验证通过后点 **显示文件**。Mac 下载目录为 `~/.local/share/swarm-studio/downloads`，Windows 为 `%LOCALAPPDATA%\The Hivemind\downloads`。没有对应包或摘要时使用[发布页](https://github.com/LaKrymira/The-Hivemind/releases/latest)。应用不会自行解压、安装、覆盖旧版或重启。1.5.2 用户可从版本提示进入发布页手动升级一次。
 - 版本查询使用 GitHub 的[最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。只接受本仓库的稳定版，缓存版本、ETag 和匹配安装包的校验信息。下载只经 GitHub 及其发布文件域名。无需 GitHub 登录，不带模型密钥、项目路径、对话或文件。
@@ -37,7 +37,7 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 在 Apple Silicon Mac 上准备 macOS 14 或更新版本、Xcode Command Line Tools 和 Python 3.11 或更新版本。已登录 GitHub CLI 且有仓库访问权限时，可执行以下命令。
 
 ```sh
-gh repo clone LaKrymira/The-Hivemind -- --branch v1.6.0
+gh repo clone LaKrymira/The-Hivemind -- --branch v1.6.1
 cd The-Hivemind
 ./build.sh
 open "build/The Hivemind.app"
@@ -74,7 +74,7 @@ open "build/The Hivemind.app"
 2. 按欢迎页的提示补齐连接，或点右上方的连接状态检查运行端。新项目在 Cage 中可能需要点 **共享给 Cage**，在 Antigravity 中可能需要点 **绑定 Antigravity**。先核对路径和说明再确认。选择一个目录本身不会自动登记新共享，也不会自动给任何账号授权。
 3. 双击画布空白处添加蜜蜂，或将鼠标移到成员上，点 **… → 编辑成员**。可选角色、上级、模型和是否参与流水线。可用列表中的模型或输入客户端支持的模型 ID。明确接入的 Codex 原会话沿用原窗口的模型与权限。选择 **工作台管理** 可以解除与原会话的关联，按主对话的规则继续。
 4. **需要修改文件时**，打开 `Bee1` 的设置，勾选 **允许提交文件改动**，然后保存。选工作台管理的 Codex、Claude Cage 或 Antigravity Worker。新工作间默认只读。受控成员只能提交提案，经上级与 Supervisor 批准后由工作台写入。
-5. 在 **主对话** 输入目标，或点 **规划新项目** 生成可编辑草稿。默认 **自动派工**，从皇冠菜单切换主控。在源码版中可先点 **测试连接**。按 **⌘↩** 或点 **派工**，首次核对人选、会话和写入权限。想固定经过各岗位，可改成 **整条流水线**。保存项目默认后，普通任务按已选范围直接发送。
+5. 在 **主对话** 输入目标，或点 **规划新项目** 生成可编辑草稿。默认 **自动派工**，从皇冠菜单切换主控。可先点 **测试连接**。按 **⌘↩** 或点 **派工**，首次核对人选、会话和写入权限。想固定经过各岗位，可改成 **整条流水线**。保存项目默认后，普通任务按已选范围直接发送。
 
 可先试一句“请只读梳理项目入口和测试命令，让 Reviewer1 复核，由 Liaison1 汇总还需我决定的事项。”实际发送会使用各端的模型额度。
 
@@ -82,7 +82,7 @@ open "build/The Hivemind.app"
 
 ![主对话中的目标、分工和交付，使用离线数据](Docs/Conversation.png)
 
-### 图片和默认分配（2026-12-29 源码版）
+### 图片和默认分配
 
 - **添加图片**　点输入框旁的图片按钮，或把图片粘贴、拖入输入框。快捷键为 Mac 的 `⌘⇧A` 和 Windows 的 `Ctrl+Shift+A`。支持 PNG、JPEG、WebP，每条最多 4 张，单张原图最多 16 MiB。点缩略图放大查看，用右上角的 × 移除。可只发图片。
 - **核对收图人**　支持工作台管理的 Codex 和 Mac 上的 Claude Cage，具体模型须能看图。自动派工只给本轮规划者发图，使用独立 Router 时由 Router 接收。整条流水线只给 Supervisor 发图。其他成员可能收到文字转述。已有外部会话和其他接入方式不接收图片，收图人不支持时仍可在本地预览。
@@ -517,7 +517,7 @@ macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 2
 
 ## 2026-12-29 · 图片、默认分配和故障恢复
 
-**更新内容**　Mac 本地 1.6.0 构建 15 新增图片预览、收图人提示和默认分配设置。构建 16 增加项目默认和[派工前测试连接](#派工前测试连接)。使用方法见[图片和默认分配](#图片和默认分配2026-12-29-源码版)。这批改动未包含在此前发布的 v1.6.0 安装包中。
+**更新内容**　Mac 本地 1.6.0 构建 15 新增图片预览、收图人提示和默认分配设置。构建 16 增加项目默认和[派工前测试连接](#派工前测试连接)。使用方法见[图片和默认分配](#图片和默认分配)。这批改动未包含在此前发布的 v1.6.0 安装包中。
 
 **识别连接问题**　Claude Desktop 已唤醒只表示桌面应用在运行。工作台单独核对 Cage 内默认 Claude Code 账号、共享目录和连接，账号失效时隐藏旧额度。登录后自动重查，也能在 **连接 Agent** 中点 **重新检查**。不会切换账号或使用 Mac 本机 Claude。
 
@@ -563,3 +563,7 @@ macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 2
 **实现与验证方法**　`Engine/governance.py` 为顶栏和连接检查提供同一套隔离条件。设置前复核当前工作间、成员、模型、审批和最新连接，若隔离已恢复则保留原分工。`Engine/connection.py` 通过原有检查通道写入项目默认，按修订号防止覆盖更新。撤销仅在匹配的本次会话有效。WebKit 使用原生可展开内容，保留阅读位置与键盘焦点，旧草稿的失败通知不会打开新任务的设置页。详见[复验清单](Docs/Quality.md#新手体验评审--2026-12-29)。
 
 **构建 21 · 验收范围**　Apple Silicon 上执行 `./verify.sh`。942 项 Python 测试中 936 项通过，6 项按平台跳过。128 组 WebKit 场景和 32 项 Mac 原生检查通过。安装后加载包内引擎运行 54 项定向测试，并在两种窗口宽度回放隔离测试引擎的检查、设置、撤销和再检查结果。新手体验复评 100/100，限合成工作间和项目量表。Windows 仅验证离线资源与模拟界面。未提交真实模型任务，也未更新公开发行包。
+
+**1.6.1 · 构建 22 · 安装包与升级**　[Mac 和 Windows 安装包](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.1)包含本日的图片预览、按项目保存分工、派工前的连接检查与修复。Mac 可分别查看 Cage Desktop 和 Code 的状态。Windows 仍使用命令行接入，提供独立包和复用 .NET 的轻量包。
+
+**实现和验收**　Mac 使用 `./verify.sh` 和 `Tools/package_mac.py`，Windows 使用 [GitHub 托管运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52468776590)分别构建、解压和启动两款程序。保留旧版识别的正式标签与 ZIP 文件名，使用[旧版更新器回放](Tests/check_upgrade_path.py)和[整包检查](Tests/check_release.py)验证更新提示、包类型、SHA-256、缓存和关闭选项。[验收记录](Docs/Quality.md#161-验收记录--2026-12-29)列出平台和测试范围。1.5.2 可从提示打开发布页，1.6.0 可下载对应版本，1.5.1 及更早版本需手动升级一次。

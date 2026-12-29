@@ -1,4 +1,4 @@
-# The Hivemind 1.6.0 交付检查
+# The Hivemind 交付检查
 
 2026-12-27 制定。参考 [ISO/IEC 25010 产品质量模型](https://www.iso.org/standard/25010)、[WCAG 2.2](https://www.w3.org/TR/WCAG22/) 和 [Apple 的节能建议](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/BestPractices.html)。以下是本应用的工程验收范围，没有申请产品认证。
 
@@ -17,6 +17,17 @@
 ## 验收方法
 
 在临时工作间用模拟服务验证派工、事件、资料隔离与错误恢复。测试不能替用户连接真实模型、设置权限或提交项目。Mac 执行 `./verify.sh`，Windows 分别构建并验证两种运行时。与发行相关的签名状态、运行器类型、未覆盖的平台和可复核的实测结果记录在 README 及对应版本的发布说明。
+
+## 1.6.1 验收记录 · 2026-12-29
+
+| 检查 | 结果和复验入口 |
+| --- | --- |
+| Mac · Apple Silicon | 构建 22 执行 `./verify.sh`。936 项 Python 测试通过，6 项按平台跳过。128 组 WebKit 场景、32 项原生检查通过。[打包工具](../Tools/package_mac.py)核对 72 个文件、arm64 架构、签名和本机路径。解压后再次验证签名。 |
+| Windows · x64 | [GitHub 托管的 Windows 2025 运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52468776590)分别构建独立包和轻量包。每版 302 项 Python 测试通过，10 项按环境跳过。[原生验证](../Tests/Windows/verify.ps1)覆盖 WebView2 顶栏修复入口、说明展开、保留草稿、更新设置和安装包类型。两款正式程序解压后均启动了 WebView2 和 Python，并正常退出。 |
+| 旧版自动检查 | [升级回放](../Tests/check_upgrade_path.py)从已发布的 1.5.2 和 1.6.0 包导入原更新器，模拟 GitHub 最新正式版响应。两端的 1.5.2 都能提示可用更新，1.6.0 能选中并校验各自的新版 ZIP，Windows 两种包没有串版。 |
+| 本地偏好和缓存 | [Mac 版本检查](../Tests/check_release.py)使用临时配置分别验证旧版本、新版本、重启缓存和关闭自动检查。加 `--offline` 可离线回放，省略时访问公开的 GitHub 最新正式版接口。 |
+
+测试使用独立目录和模拟模型，不会发出付费推理请求。Windows 结果来自托管运行器，个人电脑的系统策略和第三方账号状态仍会影响实际接入。Mac 采用本地签名，未公证。Windows 预览包未做 Authenticode 签名。
 
 ## 1.6.0 验收记录 · 2026-12-27
 

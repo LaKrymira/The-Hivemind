@@ -11,7 +11,7 @@ const links=$('links'),text='未发送的带图片项目说明';
 state.preferences.supervisorOnly=true;
 state.theme=innerWidth===1100?'dark':'light';
 state.providers.gravity.readonly={available:false,reason:'isolated_login',at:Date.now(),detail:'未能复用登录。'};
-state.appUpdate={available:true,latest:'2026.999999.123456',current:'1.6.0',status:'available'};
+state.appUpdate={available:true,latest:'2026.999999.123456',current:'1.6.1',status:'available'};
 state.root='/Demo/这是一个特别特别长的中文工作间名称——用来检查顶部是否被挤出窗口';
 bridge.postMessage=p=>messages.push(p);
 const checkBar=()=>{

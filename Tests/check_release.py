@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in macOS release smoke test. Run only with trusted, extracted application bundles.
 
-python3 -I -B Tests/check_release.py --old-app OLD.app --new-app NEW.app --latest 1.6.0
+python3 -I -B Tests/check_release.py --old-app OLD.app --new-app NEW.app --latest 1.6.1
 Add --offline to rehearse with a synthetic GitHub response. Live failures never fall back.
 """
 import argparse
@@ -102,7 +102,12 @@ def run_engine(entry, mode):
     def checked_response(self):
         if mode == "live":
             return getresponse(self)
-        data = json.dumps(dict(tag_name="v" + mode, draft=False, prerelease=False)).encode()
+        # A newer tag alone is insufficient. Every edition must have a matching
+        # upload so a previously installed downloader can offer the correct ZIP.
+        assets = [dict(name=f"The-Hivemind-{mode}-{edition}.zip", state="uploaded",
+                       size=1024 + index, digest="sha256:" + hex(index)[2:] * 64)
+                  for index, edition in enumerate(("win-x64", "macos-arm64", "win-x64-framework-dependent"), 1)]
+        data = json.dumps(dict(tag_name="v" + mode, draft=False, prerelease=False, assets=assets)).encode()
         raw = (b"HTTP/1.1 200 OK\r\nETag: \"fixture\"\r\nContent-Length: " +
                str(len(data)).encode() + b"\r\n\r\n" + data)
         reply = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *a: io.BytesIO(raw)))
@@ -178,6 +183,18 @@ def check(package, latest, expected, offline):
             require(result["current"] == current and result["latest"] == latest and result["automatic"]
                     and result["status"] == expected and result["available"] is (expected == "available")
                     and result["checkedAt"] > 0, f"Expected {expected} for {current} against {latest}")
+            if modern and expected == "available":
+                item = result.get("download", {})
+                name = f"The-Hivemind-{latest}-macos-arm64.zip"
+                require(item.get("status") == "ready" and item.get("name") == name
+                        and item.get("edition") == "macos-arm64" and item.get("automatic") is False
+                        and 0 < item.get("size", 0) <= 200 * 1024 * 1024
+                        and re.fullmatch("[a-f0-9]{64}", item.get("sha256", "")),
+                        "The old Mac engine did not select a verifiable Apple Silicon package")
+                if offline:
+                    require(item["size"] == 1026 and item["sha256"] == "2" * 64, "Wrong edition metadata")
+                print(f"{current}  PASS  matched {name} with SHA-256 and size", flush=True)
+
 
         with session(home, entry) as client:
             require(start(client) == result, "Fresh cache did not survive restart")
@@ -210,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--old-app", type=Path, required=True)
     parser.add_argument("--new-app", type=Path, required=True)
-    parser.add_argument("--latest", required=True, help="Expected stable version, e.g. 1.6.0 or v1.6.0")
+    parser.add_argument("--latest", required=True, help="Expected stable version, e.g. 1.6.1 or v1.6.1")
     parser.add_argument("--offline", action="store_true", help="Simulate GitHub without opening a connection")
     args = parser.parse_args()
     try:

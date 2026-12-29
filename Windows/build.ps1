@@ -9,7 +9,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $PSScriptRoot 'TheHivemind.csproj'
 $out = Join-Path $root 'build\windows'
-$name = 'The-Hivemind-1.6.0-win-x64'
+$name = 'The-Hivemind-1.6.1-win-x64'
 if ($FrameworkDependent) { $name += '-framework-dependent' }
 $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
 $pythonHash = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
@@ -41,7 +41,11 @@ function Assert-Portable {
     $required = @('The Hivemind.exe', 'The Hivemind.dll', 'The Hivemind.runtimeconfig.json',
         'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll',
         'Web\index.html', 'Engine\main.py', 'Engine\attachments.py', 'Engine\balance.py', 'Engine\connection.py', 'Engine\updates.py',
-        'Engine\https_client.py', 'Engine\Handbook\Models.md', 'Engine\Handbook\novice.md', 'Engine\Handbook\hivemind-supervisor\SKILL.md',
+        'Engine\downloads.py', 'Engine\packages.py', 'Engine\https_client.py', 'Engine\onboarding.py', 'Engine\winpaths.py',
+        'Engine\adapters\codex.py', 'Engine\adapters\dsh.py', 'Engine\adapters\gravity_windows.py',
+        'Engine\adapters\gravity_quota.py', 'Engine\adapters\local.py', 'Engine\adapters\file_events.py',
+        'Engine\adapters\wincli.py', 'Engine\adapters\winjob.py', 'Engine\adapters\__init__.py',
+        'Engine\Handbook\Models.md', 'Engine\Handbook\novice.md', 'Engine\Handbook\hivemind-supervisor\SKILL.md',
         'Python\python.exe', 'Python\LICENSE.txt', 'Licenses\WebView2-LICENSE.txt', 'Licenses\WebView2-NOTICE.txt')
     if (!$FrameworkDependent) {
         $required += 'Licenses\Microsoft.NETCore.App.Runtime.win-x64-LICENSE.TXT',

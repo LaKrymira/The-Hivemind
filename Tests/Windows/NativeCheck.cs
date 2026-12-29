@@ -74,6 +74,62 @@ internal sealed partial class MainWindow
         NativeCheck.Log("PASS large image, UTF-8 limit, command order and shutdown");
     }
 
+    private static async Task CheckConnectionToolsAsync(CoreWebView2 core)
+    {
+        // Capture requests inside this synchronous script. Synthetic desktop-only
+        // actions must remain unavailable even when present in a restored snapshot.
+        var result = await core.ExecuteScriptAsync("""
+            (() => {
+              const before=structuredClone(S), fixture=structuredClone(S), prompt=$('prompt'), draft=prompt.value;
+              const bridge=window.webkit.messageHandlers.swarm, original=bridge.postMessage, sent=[];
+              const q=s=>document.querySelector(s), top=$('repairConnections');
+              const windowsOnly=()=>!q('#overlay :is([data-act="configure"],[data-act="copyJoin"],[data-act="attachSession"],[data-test-desktop],[data-undo-desktop],#testTab-cage)') &&
+                !/Cage|桌面端|绑定桌面/.test($('modalContent').textContent);
+              const expand=()=>{
+                const guide=q('#modalContent .connectionHelp');
+                if (!guide || guide.open || !guide.querySelector('summary .foldCue')) return false;
+                guide.querySelector('summary').click();
+                return guide.open && guide.textContent.includes('已就绪') && guide.textContent.includes('检查不会派工') &&
+                  guide.querySelector('.whenOpen').getClientRects().length && windowsOnly();
+              };
+              bridge.postMessage=p=>sent.push(p);
+              try {
+                const actions=[{id:'bind',label:'绑定桌面'}];
+                fixture.preferences.sources=['local','gravity','cage'];
+                fixture.providers.gravity={available:true,actions,models:[],sessions:[],readonly:{available:false}};
+                fixture.providers.cage={available:true,actions:[],models:[],sessions:[]};
+                receive(fixture);
+                if (!top?.closest('.bar') || top.disabled || !top.getClientRects().length ||
+                    !top.textContent.includes('一键检查并修复')) return 'top button';
+                prompt.value='仅用于离线检查的草稿'; prompt.dispatchEvent(new Event('input'));
+                $('links').click();
+                if (ui.dialog!=='links' || $('links').getAttribute('aria-expanded')!=='true' ||
+                    !expand() || sent.length) return 'status guide';
+                dismiss(); top.click();
+                const request=sent[0];
+                if (ui.dialog!=='connectionTest' || sent.length!==1 || request.action!=='testConnections' ||
+                    request.repair!==true || !request.token || request.root!==before.root ||
+                    Object.keys(request).sort().join()!=='action,repair,root,token' ||
+                    !q('.modalFoot [data-act="repairLinks"]')?.disabled || !expand()) return 'repair request';
+                receive({type:'connectionResult',root:request.root,token:request.token,repair:true,done:true,reports:[
+                  {provider:'local',status:'ok',repair:{status:'ok'}},
+                  {provider:'gravity',status:'ok',actions,repair:{status:'fixed',detail:'连接已恢复'}},
+                  {provider:'cage',status:'fail',repair:{status:'manual'}}]});
+                return windowsOnly() && q('.connectionHelp').open && !!q('#testResult .testRepair.fixed') &&
+                  !q('.modalFoot [data-act="repairLinks"]').disabled && sent.length===1 && prompt.value==='仅用于离线检查的草稿';
+              } finally {
+                bridge.postMessage=original; dismiss(); prompt.value=draft; receive(before);
+              }
+            })()
+            """);
+        if (result != "true")
+        {
+            NativeCheck.Log("FAIL Windows connection controls " + result);
+            throw new InvalidDataException("Windows connection controls");
+        }
+        NativeCheck.Log("PASS top-level repair, expandable guidance, retained draft and Windows-only controls");
+    }
+
     private static void CheckProgress()
     {
         NativeCheck.Log("Checking native progress, approval boundaries and quota expiry");
@@ -211,12 +267,12 @@ internal sealed partial class MainWindow
         await CheckImagePipeAsync();
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
         await UntilAsync("assembly version before setup",
-            "!S.root && S.appUpdate?.current==='1.6.0' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
+            "!S.root && S.appUpdate?.current==='1.6.1' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
         ActivateEngine(false);
         ActivateEngine(true);
         await Run("post('ready',{appVersion:'99.0.0'}); post('setAutoUpdate',{enabled:false})");
         await UntilAsync("trusted version and update toggle without a workspace",
-            "!S.root && S.appUpdate.current==='1.6.0' && S.appUpdate.automatic===false");
+            "!S.root && S.appUpdate.current==='1.6.1' && S.appUpdate.automatic===false");
         var updateFile = Path.Combine(dataDir, "updates.json");
         bool? SavedAutomatic() => JsonNode.Parse(File.ReadAllText(updateFile))?["automatic"]?.GetValue<bool>();
         if (SavedAutomatic() != false) throw new InvalidDataException();
@@ -237,6 +293,7 @@ internal sealed partial class MainWindow
             "S.preferences.trimInternal && S.preferences.supervisorOnly && " +
             "!S.providers.local.probe && $('links').textContent.includes('已配置') && " +
             "document.querySelector('.welcome')?.textContent.includes('文字')");
+        await CheckConnectionToolsAsync(core);
         await Run("team(); document.querySelector('[data-act=showSkill]').click()");
         await UntilAsync("bundled supervisor instructions via the Windows bridge",
             "ui.dialog==='supervisorSkill' && $('modalContent').textContent.includes('分工') && " +
@@ -248,11 +305,13 @@ internal sealed partial class MainWindow
             "$('callLimit')?.max==='128' && !!document.querySelector('[name=helperLimit][value=\"16\"]')");
         await Run("dismiss(); $('prompt').value=''; sendState()");
         await Run("$('preferences').click(); $('prefTab-updates').click()");
-        await UntilAsync("update settings reject non-boolean toggles",
-            "$('prefPanel-updates')?.textContent.includes('1.6.0') && S.appUpdate.automatic===false && " +
+        var edition = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll"))
+            ? "win-x64" : "win-x64-framework-dependent";
+        await UntilAsync("update settings reject non-boolean toggles and match the installed edition",
+            "$('prefPanel-updates')?.textContent.includes('1.6.1') && S.appUpdate.automatic===false && " +
             "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease') && " +
             "S.appUpdate.download?.automatic===false && $('prefAutoDownload')?.disabled===true && " +
-            "['win-x64','win-x64-framework-dependent'].includes(S.appUpdate.download.edition)");
+            $"S.appUpdate.download.edition==='{edition}'");
         await Run("$('prefCheckUpdate').click()");
         await UntilAsync("manual update check reports offline mode",
             "S.appUpdate.status==='error' && S.appUpdate.detail.includes('禁用联网检查') && " +

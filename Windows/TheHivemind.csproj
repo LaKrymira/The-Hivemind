@@ -9,7 +9,7 @@
     <RootNamespace>Hivemind</RootNamespace>
     <AssemblyName>The Hivemind</AssemblyName>
     <Product>The Hivemind</Product>
-    <Version>1.6.0-win.1</Version>
+    <Version>1.6.1-win.1</Version>
     <HiveAssets Condition="'$(HiveAssets)' == ''">../build/windows/assets</HiveAssets>
     <ApplicationIcon>$(HiveAssets)/Hivemind.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
