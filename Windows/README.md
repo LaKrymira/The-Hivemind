@@ -1,11 +1,11 @@
-# The Hivemind 1.6.0 · Windows x64 预览版
+# The Hivemind 1.6.1 · Windows x64 预览版
 
 目标环境为 Windows 10/11 x64。两个版本都内含嵌入式 Python，按需下载其中一个即可。
 
 | 安装条件 | 推荐下载 |
 | --- | --- |
-| 不确定是否装过 .NET，或希望自带运行库 | `The-Hivemind-1.6.0-win-x64.zip`（默认独立包） |
-| 已安装 [.NET 10 桌面运行时（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0) | `The-Hivemind-1.6.0-win-x64-framework-dependent.zip`（轻量包，使用系统运行库） |
+| 不确定是否装过 .NET，或希望自带运行库 | `The-Hivemind-1.6.1-win-x64.zip`（默认独立包） |
+| 已安装 [.NET 10 桌面运行时（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0) | `The-Hivemind-1.6.1-win-x64-framework-dependent.zip`（轻量包，使用系统运行库） |
 
 两个版本都需要系统已安装 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。包内没有模型、账号、密钥、Node.js 或 Agent 客户端。此预览版未进行 Authenticode 签名，请从可信来源下载并核对校验值。
 
@@ -19,7 +19,7 @@
 
 ```powershell
 # 使用轻量包时，把下一行改为上表中的轻量包文件名。
-$zip = 'The-Hivemind-1.6.0-win-x64.zip'
+$zip = 'The-Hivemind-1.6.1-win-x64.zip'
 $checksums = if (Test-Path -LiteralPath "$zip.sha256") { "$zip.sha256" } else { 'SHA256SUMS.txt' }
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ((Get-Content -LiteralPath $checksums) -contains "$hash  $zip") {

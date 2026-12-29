@@ -1,4 +1,4 @@
-# The Hivemind 1.6.0 交付检查
+# The Hivemind 交付检查
 
 2026-12-27 制定。参考 [ISO/IEC 25010 产品质量模型](https://www.iso.org/standard/25010)、[WCAG 2.2](https://www.w3.org/TR/WCAG22/) 和 [Apple 的节能建议](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/BestPractices.html)。以下是本应用的工程验收范围，没有申请产品认证。
 
