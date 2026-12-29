@@ -581,3 +581,9 @@ macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 2
 **复现与回归**　用[模拟客户端](Tests/Render/desktop_routes.py)生成工作台的真实检查回执，再让 [WebKit 回放](Tests/Render/desktop_routes.js)普通桌面、文件提案和临时助手三种分工。相同的普通桌面回执在构建 22 显示黄色限制提示，在构建 23 显示「桌面已就绪」。另外两种分工仍然要求隔离。三种窗口宽度均通过。检查过程中，模拟消息桥拦截全部派工请求。
 
 **验收范围**　Apple Silicon 执行 `./verify.sh`，937 项 Python 测试通过，6 项按平台跳过。通过 131 组 WebKit 场景和 32 项 Mac 原生检查。安装后复验 72 个包文件、签名、62 项定向测试及两种窗口下的 6 组界面场景。普通桌面连接已在 Mac 实测，隔离受阻后的调整和撤销使用模拟服务验证。[新手评审](Docs/Quality.md#新手体验评审--2026-12-29)复评 100/100，评分仅适用于模拟工作间和已有量表。本次没有在 Windows 实机运行或替换 GitHub 安装包。
+
+### 同日补充 · 1.6.2 热修复 · 构建 24
+
+**更新内容**　[1.6.2](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.2) 将构建 23 的桌面分工检查纳入 Mac 正式包。已选择桌面端的项目可直接核实当前分工，隔离诊断可以展开查看。仍需隔离时，工作台会列出触发条件，并在有合适人选时提供「本次跳过 Antigravity」。Windows 两款安装包同步更新版本，继续使用命令行客户端。
+
+**实现与复测**　Mac 使用 `./verify.sh` 和 `Tools/package_mac.py`，Windows 使用[独立的托管运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52502348077)。用 1.5.2、1.6.0 和 1.6.1 安装包内的更新器回放 8 条升级路径，分别核对更新提示、安装包类型和支持的摘要校验。详见[热修复验收记录](Docs/Quality.md#162-热修复验收记录--2026-12-29)。
