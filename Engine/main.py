@@ -10,6 +10,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Store, clean
+from connection import ConnectionIssue
 from studio import Studio
 from balance import read_official
 from updates import read_github
@@ -88,8 +89,13 @@ async def main():
             except Exception as exc:
                 if os.environ.get("SWARM_DEBUG"):
                     traceback.print_exc(file=sys.stderr)
-                send(dict(type="notice", error=True, request=incoming.get("action"),
+                diagnostic = dict(connection=exc.report, root=app.root) if isinstance(exc, ConnectionIssue) else {}
+                send(dict(type="notice", error=True, request=incoming.get("action"), **diagnostic,
                           token=incoming.get("token"), text=clean(exc, 700) or "操作未完成，请重试。"))
+            finally:
+                # Don't retain the last packet (especially image bytes or a
+                # credential) during the next, potentially indefinite read.
+                del incoming, line
     finally:
         if transport:
             transport.close()

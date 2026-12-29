@@ -190,6 +190,12 @@ async def discover(workspace: str, *, watch=None) -> dict:
                 sessions=rows, actions=actions)
 
 
+async def probe_readonly(workspace: str) -> dict:
+    """Opt-in test only. Desktop pings and usage reports are independent channels."""
+    from . import gravity_readonly
+    return await gravity_readonly.probe(workspace)
+
+
 async def configure(workspace: str, action: str) -> str:
     return await asyncio.to_thread(setup.configure, Paths(), workspace, action)
 

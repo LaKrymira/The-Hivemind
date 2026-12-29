@@ -187,7 +187,9 @@ internal sealed partial class MainWindow
                 case "provideCredential": PromptCredential(Str(p, "provider")); break;
                 default:
                     // Paths, raw credentials and lifecycle events always come from the native host.
-                    if (Commands.Contains(action)) engine.Send(p);
+                    if (Commands.Contains(action) && !engine.TrySendWebCommand(text))
+                        Post(new { type = "notice", error = true, request = action, token = Str(p, "token"),
+                                   text = "消息过大或格式无效，请减少图片或文字后重试。" });
                     break;
             }
         }

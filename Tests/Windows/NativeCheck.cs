@@ -42,6 +42,38 @@ internal static class NativeCheck
 
 internal sealed partial class MainWindow
 {
+    private async Task CheckImagePipeAsync()
+    {
+        var script = Path.Combine(dataDir, "image-pipe.py");
+        await File.WriteAllTextAsync(script, """
+            import json, sys
+            first = sys.stdin.buffer.readline()
+            assert len(first) <= 2000000
+            command = json.loads(first)
+            assert command["images"][0]["data"] == "+/" * 800000
+            assert command["text"] == "汉" * 12000
+            assert json.loads(sys.stdin.buffer.readline())["action"] == "ready"
+            assert json.loads(sys.stdin.buffer.readline())["action"] == "shutdown"
+            print('{"ok":true}')
+            """);
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var probe = new EngineBridge(line => reply.TrySetResult(line), error => reply.TrySetException(new IOException(error)));
+        probe.Start(Path.Combine(AppContext.BaseDirectory, "Python", "python.exe"), script, dataDir);
+        var image = string.Concat(Enumerable.Repeat("+/", 800_000));
+        string Packet(int count) => JsonSerializer.Serialize(new
+        {
+            action = "send", text = new string('汉', count), images = new[] { new { mime = "image/png", data = image } }
+        }, Json);
+        if (!probe.TrySendWebCommand(Packet(12_000)) || probe.TrySendWebCommand(Packet(150_000)) ||
+            probe.TrySendWebCommand("{}\n{}"))
+            throw new InvalidDataException("Image UTF-8 envelope");
+        probe.Send(new { action = "ready" });
+        await probe.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        if (await reply.Task.WaitAsync(TimeSpan.FromSeconds(3)) != "{\"ok\":true}")
+            throw new InvalidDataException("Image command order");
+        NativeCheck.Log("PASS large image, UTF-8 limit, command order and shutdown");
+    }
+
     private static void CheckProgress()
     {
         NativeCheck.Log("Checking native progress, approval boundaries and quota expiry");
@@ -174,6 +206,9 @@ internal sealed partial class MainWindow
             "window.__HIVEMIND_WINDOWS__ && ui.dialog==='sources' && !S.relay && !S.bees.length && " +
             "document.querySelector('[data-source=cage]')?.disabled && $('sourceSave').disabled");
         var core = web.CoreWebView2!;
+        if (!web.AllowExternalDrop || core.Settings.AreHostObjectsAllowed || core.Source != UiUrl)
+            throw new InvalidDataException("Image drop or WebView2 isolation");
+        await CheckImagePipeAsync();
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
         await UntilAsync("assembly version before setup",
             "!S.root && S.appUpdate?.current==='1.6.0' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");

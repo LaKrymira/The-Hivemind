@@ -1,9 +1,27 @@
 """Package the app's own static interface as one offline WKWebView document."""
 import base64
 import hashlib
+from itertools import combinations
+import json
 from pathlib import Path
 import re
 import sys
+
+
+def starter_plans():
+    """Build the onboarding preview from the engine, without creating bees or doing IPC."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Engine"))
+    try:
+        from roster import SOURCES, _plan
+    finally:
+        sys.path.pop(0)
+    plans = {}
+    for count in range(1, len(SOURCES)+1):
+        for group in combinations(SOURCES, count):
+            for leader in group:
+                ordered = [leader, *(i for i in group if i != leader)]
+                plans[",".join(ordered)] = _plan(ordered)
+    return json.dumps(plans, separators=(",", ":"))
 
 
 def bundle(folder):
@@ -22,6 +40,11 @@ def bundle(folder):
             if "</style" in value.lower():
                 raise ValueError("Unexpected style ending " + name)
             return "<style>" + value + "</style>"
+        if name == "sources.js":
+            marker = "/* starter plans */{}"
+            if value.count(marker) != 1:
+                raise ValueError("Missing starter team preview")
+            value = value.replace(marker, starter_plans())
         if "</script" in value.lower():
             raise ValueError("Unexpected script ending " + name)
         digest = base64.b64encode(hashlib.sha256(value.encode()).digest()).decode()

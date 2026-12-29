@@ -24,6 +24,29 @@ class Relay:
         self.receiving = set()
         self.socket_id = None
         self.closing = False
+        self._desktop = None
+
+    def prepare_desktop(self, info):
+        """Run on local Cage discovery only. Other providers never load Cage."""
+        if self._desktop is None:
+            if (os.name == "nt" or self.app.preferences.get("cageDesktopAuto") is not True
+                    or not self.app.source_enabled("cage") or self.app.private_mode):
+                return "off"
+            from adapters.desktop_link import DesktopLink
+            self._desktop = DesktopLink(self)
+        return self._desktop.prepare(info)
+
+    def peer_active(self, ident):
+        """Cached eligibility for this workspace. Delivery still checks live access."""
+        peer = self.app.state["peers"].get(ident)
+        if (not isinstance(peer, dict) or not peer or self.app.private_mode
+                or not self.app.source_enabled(peer.get("client", "cli"))):
+            return False
+        return not peer.get("desktopAuto") or bool(self._desktop and self._desktop.active(ident))
+
+    def desktop_sleep(self):
+        if self._desktop and self._desktop.ticket:
+            self._desktop.publish(self._desktop.suspend())
 
     async def start(self):
         check(self.server is None, "接入端点已启动。")
@@ -65,6 +88,9 @@ class Relay:
                     self.path.unlink()
 
     def reset(self):
+        if self._desktop:
+            self._desktop.reset()
+            self._desktop = None
         for wait in self.signal.values():
             wait.set()
         self.signal.clear()
@@ -163,6 +189,8 @@ class Relay:
         return queue
 
     def notify(self, ident, message):
+        if self.app.state["peers"].get(ident, {}).get("desktopAuto"):
+            check(self.peer_active(ident), "Desktop 自动连接未就绪，请重新测试。")
         queue = self._queue(ident)
         check(sum(not m["read"] for m in queue) < 60, "接收方未读消息过多，请先联系该成员。")
         msg = {k: message.get(k, "") for k in MESSAGE_FIELDS}
@@ -178,13 +206,28 @@ class Relay:
         self.app.changed()
 
     def revoke(self, ident):
-        self.app.state["peers"].pop(ident, None)
+        peer = self.app.state["peers"].pop(ident, None)
+        if peer and peer.get("client") == "cage":
+            self.app.state["desktopLinkRevoked"] = True
+            if self._desktop:
+                self._desktop.reset()
+                self._desktop.publish("revoked", save=True)
+            if peer.get("desktopAuto") and os.name != "nt":
+                from adapters.desktop_link import forget
+                forget(self.app, peer["hash"])
+        self._disconnect(ident)
+
+    def _end_receive(self, ident):
         wait = self.signal.pop(ident, None)
         if wait:
             wait.set()
         self.receiving.discard(ident)
+
+    def _disconnect(self, ident):
+        self._end_receive(ident)
         for key, future in list(self.pending.items()):
             if key[0] == ident and not future.done():
+                self._withdraw(self.app.state["peers"].get(ident), key[1])
                 future.set_exception(ValueError("接入成员已离开。"))
 
     async def ask(self, ident, prompt, source, reply_to=""):
@@ -224,25 +267,44 @@ class Relay:
         if op == "join":
             client = request.get("client")
             check(client in ("cage", "codex", "gravity", "cli"), "未知客户端。")
-            check(app.source_enabled(client) and not app.private_mode, "此客户端未接入或当前为临时协作。")
             name = human_name(request.get("name"))
-            check(not any(b["name"] == name for b in app.bees), "成员已存在，请使用其他名称或先在面板移除旧绑定。")
-            check(len(peers) < 12, "外部接入已达 12 个。")
+
+            def check_join():
+                check(app.source_enabled(client) and not app.private_mode, "此客户端未接入或当前为临时协作。")
+                if client == "cage":
+                    check(not any(p.get("desktopAuto") for p in peers.values()),
+                          "此项目已有 Claude Desktop 自动成员。请先在成员设置中移除旧自动成员，再重新配对。")
+                check(not any(b["name"] == name for b in app.bees), "成员已存在，请使用其他名称或先在面板移除旧绑定。")
+                check(len(peers) < 12, "外部接入已达 12 个。")
+
+            check_join()
             allowed = await app.approve("join", name=name, client=client, timeout=22)
             check(allowed and not self.closing and not app.closed and not app.switching
                   and peers is app.state["peers"], "配对未获批准或已超时。")
-            check(len(peers) < 12, "外部接入已达 12 个。")
+            check_join()  # A valid Desktop claim might have completed during approval.
             token = secrets.token_urlsafe(32)
             ident = app.add_peer(name, client)
             peers[ident] = dict(hash=digest(token), client=client, queue=[])
+            if client == "cage" and self._desktop:
+                self._desktop.reset()
+                self._desktop.publish("paired")
             app.changed()
             return dict(key=token, **self.roster(ident))
         key = digest(checked(request.get("key"), 120, "本机配对信息"))
         ident = next((i for i, v in peers.items() if secrets.compare_digest(v["hash"], key)), None)
+        auto = self._desktop
+        if ident is None and auto and auto.ticket and not auto.ident and op in ("roster", "receive"):
+            if op == "receive":
+                duration = request.get("timeout", 20)
+                check(type(duration) is int and 0 <= duration <= 22 and request.get("after", "") == "",
+                      "首次接收参数无效。")
+            ident = await auto.authorize(key, op)
+        elif ident and peers[ident].get("desktopAuto"):
+            check(auto and auto.ident == ident, "Desktop 自动连接未就绪，请重新测试。")
+            await auto.authorize(key, op)
         check(ident, "此工作区尚未配对或已撤销，请重新加入。")
         if op != "leave":
-            check(app.source_enabled(peers[ident].get("client","cli")) and not app.private_mode,
-                  "此客户端未接入或当前为临时协作。")
+            check(self.peer_active(ident), "此客户端未接入或当前为临时协作。")
         if op == "roster":
             return self.roster(ident)
         if op == "leave":
@@ -293,6 +355,9 @@ class Relay:
                     await asyncio.wait_for(wait.wait(), timeout)
                 except TimeoutError:
                     return dict(messages=[])
+                if peers.get(ident, {}).get("desktopAuto"):
+                    check(self.signal.get(ident) is wait, "Desktop 接收已暂停，请在唤醒后重新接收。")
+                    await auto.authorize(key, op)
                 messages = unread()
             if messages and not cursor:
                 for msg in messages:

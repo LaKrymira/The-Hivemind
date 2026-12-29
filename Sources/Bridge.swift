@@ -54,10 +54,23 @@ final class Bridge: @unchecked Sendable {
     }
 
     func post(_ message: [String:Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
         writes.async { [weak self] in
             guard let self, process.isRunning else { return }
-            do { try sink.fileHandleForWriting.write(contentsOf: data + Data([10])) }
+            // Base64 contains slashes. Escaping them can put a valid image over
+            // the engine's UTF-8 byte limit, which includes the final newline.
+            guard JSONSerialization.isValidJSONObject(message),
+                  var line = try? JSONSerialization.data(withJSONObject:message, options:.withoutEscapingSlashes),
+                  line.count < 2_000_000 else {
+                let request = message["action"] as? String ?? ""
+                let token = message["token"] as? String ?? ""
+                DispatchQueue.main.async { [weak self] in
+                    self?.receive?(["type":"notice", "error":true, "request":request, "token":token,
+                                    "text":"消息过大或格式无效，请减少图片或文字后重试。"])
+                }
+                return
+            }
+            line.append(10)
+            do { try sink.fileHandleForWriting.write(contentsOf: line) }
             catch { /* EOF on the reader reports a disconnected service. */ }
         }
     }

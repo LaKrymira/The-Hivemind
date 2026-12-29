@@ -33,6 +33,7 @@ const aliases={codex:"Codex",cage:"Claude Cage",gravity:"Antigravity",local:"本
 const textSource=p=>p==='local'||p==='dsh';
 const providerKeys=()=>(S.preferences?.sources||['codex','gravity','cage',...['local','dsh'].filter(p=>S.preferences?.[p]?.enabled)]).filter(supportedSource);
 const supervised=()=>S.preferences?.supervisorOnly!==false;
+const liaisonTask=()=>supervised()?'起草':'起草或交付';
 const privateRoom=()=>S.preferences?.privateMode===true;
 const supervisor=()=>S.bees.find(b=>b.role==='king');
 const states={idle:'待命',waiting:'等待中',running:'执行中',done:'已完成',error:'遇到问题',stopped:'已停止',paused:'暂停派工',skipped:'已跳过'};
@@ -60,7 +61,13 @@ function pathName(s){
 const dot=(s='')=>`<i class="dot ${s}"></i>`;
 const chip=(text,cls='')=>`<span class="chip ${cls}">${h(text)}</span>`;
 const connectionReady=info=>!!info?.available&&!info.loading&&(!info.configured||['responded','answered'].includes(info.probe?.status));
-const connectionLabel=info=>info?.probe?.status==='failed'?'上次检查失败':
+// A directory or network failure cannot tell us whether Code is signed in.
+const codeState=info=>info?.codeStatus||(info?.codeLogin==='signed_in'?(info.authIssue?'conflict':'ready'):
+ info?.codeLogin==='signed_out'?'signed_out':info?.codeLogin?'unknown':
+ info?.authIssue?(info.authIssue.includes('未登录')?'signed_out':'unknown'):info?.available?'ready':'unknown');
+const codeLabel=info=>({ready:'已登录',signed_out:'未登录',conflict:'账号待核对'})[codeState(info)]||'账号待确认';
+const connectionLabel=info=>info?.authIssue?(info.desktopAccount==='ready'||info.codeStatus?'Code ':'')+codeLabel(info):
+ info?.probe?.status==='failed'?'上次检查失败':
  info?.probe?.status==='answered'&&info.available?'上次调用成功':
  info?.probe?.status==='responded'&&info.available?'服务已响应':info?.configured?(info.available?'已配置':'待设置'):info?.loading?'检查中':info?.available?'已连接':
  info?.bound||info?.monitorBound?'等待启动':'待连接';
@@ -138,6 +145,8 @@ function activityOf(b){
  const remote=watched&&b.remoteStatus;
  if(remote==='waiting')return {kind:'waiting',text:'等待中'};
  if(b.status==='running'||remote==='running')return {kind:'running',text:'工作中'};
+ if(b.enabled!==false&&!b.owner&&b.provider==='cage'&&S.providers.cage?.authIssue)
+   return {kind:'waiting',text:connectionLabel(S.providers.cage)};
  if(b.status==='error'||remote==='error')return {kind:'error',text:'异常'};
  const run=S.swarming&&S.runs[0];
  const pending=run?.mode==='auto'&&run.stage==='work'&&!b.owner&&(
@@ -147,8 +156,10 @@ function activityOf(b){
    return {kind:'waiting',text:paused?'已暂停':b.queued?'排队中':'等待中'};
  }
  if(b.provider==='peer'&&b.unread)return {kind:'waiting',text:'未读 '+b.unread};
- if(b.provider==='peer'&&b.client==='cage'&&!b.listening&&S.cageDesktop==='asleep')
+ if(b.provider==='peer'&&b.client==='cage'&&S.cageDesktop==='asleep')
    return {kind:'off',text:'未唤醒'};
+ if(b.provider==='peer'&&b.desktopAuto&&!S.preferences?.cageDesktopAuto)
+   return {kind:'off',text:'接入已关闭'};
  if(b.provider==='peer')return {kind:'off',text:b.listening?'接收中':'已配对'};
  if(b.enabled===false)return {kind:'off',text:'未参与'};
  const engine=S.providers[b.provider];
@@ -171,12 +182,30 @@ function awakeLabel(b){
  return s.text;
 }
 function desktopState(){
- const state=S.cageDesktop,peers=S.bees.filter(b=>b.provider==='peer'&&b.client==='cage');
+ const info=S.providers.cage||{},state=info.cageDesktop==='awake'&&!S.cageDesktop?'awake':S.cageDesktop;
+ const peers=S.bees.filter(b=>b.provider==='peer'&&b.client==='cage'&&!b.sourceDisabled);
  const title=state==='awake'?'已唤醒':state==='asleep'?'未唤醒':'状态未知';
- const link=peers.some(b=>b.listening)?'接收中':peers.length?'已配对，未监听':'本组未接入';
- const plugin=({unloaded:'插件未加载',disabled:'插件未启用',missing:'插件未安装',loaded:'插件已加载'})[S.providers.cage?.bridge]||'插件状态未知';
- return {title,link,plugin,kind:state==='awake'?'done':state==='asleep'?'idle':'unknown',
-   hint:'Cage 内的 Claude Desktop '+title+' · '+plugin+' · '+link+'。桌面运行状态与 Claude Code 的派工通道分别检测。'};
+ const signed=info.desktopAccount==='ready',account=signed?'已登录':info.desktopAccount==='signed_out'?'未登录':'登录待确认';
+ const project=info.desktopProject,p=project?.project;
+ const matched=project?.state==='ready'&&typeof p==='string'&&p.length<=1024&&
+   (!p||(!/^(?:~|[a-z]:)/i.test(p)&&!/[\\\x00-\x1f]/.test(p)&&p.split('/').every(v=>v&&v!=='.'&&v!=='..')));
+ const plugin=({unloaded:'插件未加载',disabled:'插件未启用',missing:'插件未安装',loaded:'插件已加载'})[info.bridge]||'插件状态未知';
+ const auto=S.preferences?.cageDesktopAuto===true,kind=info.desktopLink;
+ const usable=!!(matched&&S.root&&S.relay&&!privateRoom()&&info.shared&&info.mounted!==false&&!info.mountPending&&
+   info.bridge==='loaded'&&state==='awake'&&signed&&!onWindows());
+ const paired=kind==='paired'||peers.some(b=>!b.desktopAuto);
+ const suspended=!paired&&peers.some(b=>b.desktopAuto);
+ const listening=usable&&paired&&peers.some(b=>b.listening&&(!b.desktopAuto||kind==='paired'&&auto));
+ const prepared=usable&&auto&&kind==='ready'&&info.bridgeVerified===true;
+ const connected=usable&&(prepared||paired);
+ const link=privateRoom()?'临时协作已暂停接入':project?.state==='switch'?'项目待切换':
+  info.mounted===false?'目录待确认':listening?'接收中':paired?'已配对，未监听':
+  prepared?'自动接入已就绪':kind==='revoked'?'已撤销配对':kind==='conflict'?'配对待核对':
+  suspended&&!auto?'自动接入已关闭':suspended?'自动配对已暂停':
+  usable?'待配对':'桌面对话未接入';
+ return {title,link,plugin,account,signed,usable,auto,prepared,connected,paired,listening,suspended,relative:p,
+   kind:state==='awake'?'done':state==='asleep'?'idle':'unknown',
+   hint:'Cage 内的 Claude Desktop '+account+' · '+title+' · '+plugin+' · '+link+'。Claude Code 的授权单独检测。'};
 }
 function contextInfo(b){
  const u=b.usage||{},value=pct(u),has=Number.isFinite(u.context);
@@ -188,7 +217,8 @@ function contextInfo(b){
  return {label,time,brief,size,hint,value,has};
 }
 const activityKey=b=>b.owner?'child/'+b.owner+'/'+b.id:'member/'+b.id;
-const lastOutcome=b=>b.status==='done'?'上一轮已完成':b.status==='stopped'?'上一轮已停止':'';
+const lastOutcome=b=>b.status==='done'?'上一轮已完成':b.status==='stopped'?'上一轮已停止':
+ b.status==='idle'&&b.lastOutcome==='error'?'上一轮异常':'';
 function modelLabel(name,p='codex'){
  const native=S.providers[p]?.models?.find(m=>m.id===name)?.label;
  if(native&&name)return native;
@@ -210,7 +240,7 @@ function activityBadge(b,{kind,text}){
  return `${icon}${h(text)}${b.queued?' · +'+h(b.queued):''}${outcome?'<small class="lastOutcome">'+outcome+'</small>':''}`;
 }
 function status(b){
- if(b.blocker)return '<span class="state waiting">'+dot('waiting')+'受阻</span>';
+ if(b.blocker)return '<span class="state waiting" title="该轮规划没有派出任务，当前账号状态请看测试连接">'+dot('waiting')+'规划受阻</span>';
  // A history row can contain a copy of the same member, even with the same ID.
  if(!S.bees.includes(b)&&!S.children.includes(b))
    return `<span class="state ${h(b.status)}">${dot(h(b.status))}${h(states[b.status]||states.idle)}</span>`;
@@ -238,16 +268,31 @@ function refreshDetailActivity(){
  }
 }
 const roleTag=b=>`<span class="role ${b.role}">${h(roles[b.role])}</span>`;
+function repairButtonState(){
+ const el=$('repairConnections');
+ const blocked=!S.root||S.preferences?.needsSetup?'请先选择 Agent 并打开工作间。':
+  S.approvals?.length?'请先处理待确认的请求。':
+  S.busy||S.stopping||S.configuring||ui.progress?'当前任务完成后可检查并修复。':'';
+ el.disabled=!!blocked;
+ el.title=blocked||'检查已接入的来源，修复已授权的连接。更改项目分工前会征求同意，不会发送任务。';
+}
 function header(){
  platformLabels();
- const ps=onWindows()?providerKeys().map(p=>S.providers[p]).filter(Boolean):Object.values(S.providers);
- const ready=ps.filter(connectionReady).length;
+ const ps=providerKeys().map(p=>S.providers[p]).filter(Boolean);
+ const ready=ps.filter(p=>connectionReady(p)||p===S.providers.cage&&!p.loading&&desktopState().connected).length;
  const staged=ps.filter(p=>p.available&&p.configured&&!p.probe).length;
  const checking=ps.some(p=>p.loading);
  dom('folder',ico('folder',18)+`<span class="clip">${h(S.root?pathName(S.root):'选择工作间')}</span>`+ico('chevron',14));
  $('folder').title=onWindows()?(S.root||'打开文件夹')+' · Ctrl+O':S.root||'打开文件夹 · ⌘O';
- dom('links',`${dot(checking?'running':ready?'done':'idle')}<span>${checking?'检查连接':(providerKeys().length?(staged?ready+' 就绪 · '+staged+' 已配置':ready+' / '+providerKeys().length+' 已就绪'):'选择 Agent')}</span>${ico('sliders',16)}`);
- $('links').title=onWindows()?'连接 Agent · 选择来源并检查运行状态':'派工通道 · '+desktopState().hint;
+ const restricted=!checking&&desktopSetup.blockedDefault();
+ const count=ready+' / '+providerKeys().length;
+ const status=checking?'检查连接':restricted?count+' · 隔离受限':providerKeys().length?(staged?ready+' 就绪 · '+staged+' 已配置':count+' 已就绪'):'选择 Agent';
+ dom('links',dot(checking?'running':restricted?'waiting':ready?'done':'idle')+'<span>'+h(status)+'</span>'+ico('chevron',14));
+ $('links').title=restricted?'本项目默认分工需要隔离执行，Antigravity 上次未通过隔离检查。点击展开详情，或在旁边一键检查并修复。':
+  '点击展开连接详情，查看各 Agent 的状态与接入方法。';
+ $('links').setAttribute('aria-label',status+'，展开连接详情');
+ dom('repairConnections',ico('tool',15)+'<span>一键检查并修复</span>');
+ repairButtonState();
  dom('pin',ico('pin',17));
  $('pin').classList.toggle('on',!!S.pinned);
  dom('preferences',ico('gear',17));
@@ -376,20 +421,33 @@ function headerFeed(){
  dom('feedInfo', playback+(ui.selected?btn('unselect',`<span class="clip">${h(title(ui.selected))}</span>`+ico('close',12),'','clearFilter','取消成员筛选'):'')+(ui.feed==='files'&&S.root?ib('reveal','folder','在'+fileManager()+'中打开'):'')+ib('fold',ui.folded?'fold':'chevron',ui.folded?'展开':'收起'));
  $('layout').classList.toggle('folded',ui.folded);
  if(ui.folded)return;
+ const items=ui.feed==='events'?eventRows.reverse().map(activityRow):ui.feed==='flow'?transferRows(transfers):null;
+ if(items?.length){
+  // New activity arrives at the top. Reuse unchanged rows and keep the
+  // first visible receipt in place while the user reads older entries.
+  const box=$('rows');
+  const anchor=box.scrollTop>0?readingAnchor(box,box):null,top=anchor?.getBoundingClientRect().top;
+  box._markup=null; // dom() still owns empty states and the other tabs.
+  patchChat('rows',items);
+  const shift=anchor?.isConnected?anchor.getBoundingClientRect().top-top:0;
+  if(shift)box.scrollTop+=shift;
+  return;
+ }
  let rows='';
  if(ui.feed==='events'){
-  rows=eventRows.slice().reverse().map(activityRow).join('');
-  if(!rows&&S.root){
+  if(S.root){
    rows=Object.entries(aliases).filter(([k])=>providerKeys().includes(k)).map(([p,name])=>{
     const info=S.providers[p]||{},wait=info.loading;
+    const desktop=p==='cage'&&!onWindows()&&!wait&&!info.available&&desktopState();
+    const linked=desktop?.connected;
     return btn('links',`<span class="activityOwner">${badge({provider:p},17)}${name}</span>
-      <span class="activityText clip">${h(wait?'正在检查连接…':info.detail||'等待检查')}</span>
-      <small>${dot(wait?'running':connectionReady(info)?'done':'waiting')}${connectionReady(info)&&!wait&&!info.configured?'可派工':connectionLabel(info)}</small>`,'','entry providerEntry');
+      <span class="activityText clip">${h(wait?'正在检查连接…':desktop?.signed?desktop.hint:info.detail||'等待检查')}</span>
+      <small>${dot(wait?'running':linked||connectionReady(info)?'done':'waiting')}${linked?'Desktop 就绪':connectionReady(info)&&!wait&&!info.configured?'可派工':desktop?.signed?desktop.link:connectionLabel(info)}</small>`,'','entry providerEntry');
    }).join('');
   }
   if(!rows)rows=empty('pulse','尚无活动','打开工作间后会自动检查可用的 Agent。');
  }else if(ui.feed==='flow'){
-  rows=transferRows(transfers);
+  rows=empty('trace','还没有流转记录','派工、文件操作和交接会显示在这里。');
  }else if(ui.feed==='files'){
   rows=S.files.map((f,i)=>btn(f.kind?.startsWith('目录')?'reveal':'preview',`<time>${at(f.at,!!f.historical)||'已有'}</time>${ico(f.kind?.startsWith('目录')?'folder':'file',15)}<span class="activityText clip">${h(f.path)}</span>${f.source&&find(f.source)?chip(title(f.source)):''}${chip(f.git||f.kind)}${ico('next',14)}`,f.kind?.startsWith('目录')?'':i,'entry',
    f.historical?'历史任务曾观察到变更，点此查看当前文件或差异 · '+f.path:

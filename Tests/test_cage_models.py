@@ -30,7 +30,9 @@ class CageModels(unittest.IsolatedAsyncioTestCase):
         self.workspace.mkdir()
         self.enterContext(patch.dict(os.environ, {"SWARM_STUDIO_HOME": str(self.root / "state")}))
         self.status = dict(ready=True, vm_running=True, network_open=True, projects=[str(self.workspace)])
-        self.enterContext(patch.object(cage, "_agent", return_value=self.status))
+        roster = dict(default_account="test", accounts=[dict(id="test", enabled=True, status="ready")])
+        self.enterContext(patch.object(cage, "_agent", side_effect=lambda name:
+                                      self.status if name == "status" else roster))
         self.enterContext(patch.object(cage, "_host_tools", return_value=(self.root, {})))
         self.command = self.enterContext(patch.object(cage, "_short"))
         self.cli = self.root / "fake-cage"

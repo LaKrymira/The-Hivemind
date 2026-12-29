@@ -68,6 +68,7 @@ class ReadOnlyCli(unittest.IsolatedAsyncioTestCase):
         self.release = asyncio.Event()
         self.calls, self.events, self.temps, self.processes = [], [], [], []
         self.version = b"1.6.4\n"
+        self.host_login = self.sandbox_login = 0
         self.signature = self.exit = 0
         self.mode = "success"
         create = asyncio.create_subprocess_exec
@@ -82,14 +83,25 @@ class ReadOnlyCli(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(cwd.is_dir())
             self.assertFalse(temp.is_relative_to(self.root))
             self.assertEqual(set(env), {"HOME", "TMPDIR", "LANG", "PATH"})
+            host = args[0] == self.binary
             for key in ("HOME", "TMPDIR"):
-                self.assertEqual(Path(env[key]).parent, temp)
+                if host and key == "HOME":
+                    self.assertEqual(Path(env[key]), Path.home())
+                else:
+                    self.assertEqual(Path(env[key]).parent, temp)
                 self.assertNotEqual(Path(env[key]), cwd)
             self.assertNotIn("NOT_PUBLIC", str(env) + str(args))
             self.assertNotIn("END", str(args))
             status = 0
             source = "import sys,json,time\n"
-            if args[0] == "/usr/bin/codesign":
+            if args[-2:] == ("login", "--status"):
+                prefix = [self.binary] if host else gravity._sandbox(self.binary, self.root, temp)
+                self.assertEqual(args[:-2], tuple(prefix))
+                self.assertEqual(kwargs["stdin"], asyncio.subprocess.DEVNULL)
+                self.assertEqual(kwargs["stdout"], asyncio.subprocess.DEVNULL)
+                status = self.host_login if host else self.sandbox_login
+                data = b"NOT_PUBLIC@example.invalid\n"
+            elif args[0] == "/usr/bin/codesign":
                 self.assertEqual(args[1:], ("--verify", "--strict", "-R",
                                             gravity.gravity_quota.SIGNING, self.binary))
                 data, status = b"", self.signature
@@ -101,6 +113,8 @@ class ReadOnlyCli(unittest.IsolatedAsyncioTestCase):
                     data = self.version
                 elif flags == ("models",):
                     data = (MODEL + "  Gemini Neon (High)\n").encode()
+                    if self.mode == "no-models":
+                        data = b""
                     if self.mode == "changed":
                         self.binary.write_text("changed")
                 else:
@@ -198,6 +212,93 @@ class ReadOnlyCli(unittest.IsolatedAsyncioTestCase):
             if event.get("text", "").endswith("执行中"):
                 self.ready.set()
         return gravity.Adapter(str(self.root), SPEC | kwargs, emit)
+
+    async def probe(self):
+        from adapters.gravity import probe_readonly
+        report = await probe_readonly(str(self.root))
+        self.assertNotIn("NOT_PUBLIC", str(report))
+        self.assertNotIn(str(self.base), str(report))
+        self.assertTrue(all(c["status"] in ("ok","warn","fail","unknown") and
+                            c["label"] and c["detail"] for c in report["checks"]))
+        self.assertFalse(any("--no-server" in args for args in self.calls))
+        return report
+
+    async def test_status_only_inspects_the_same_isolated_account_and_model_catalog(self):
+        report = await self.probe()
+        self.assertTrue(report["available"])
+        self.assertIn(MODEL, [m["id"] for m in report["models"]])
+        self.assertFalse(any(args[0] == self.binary for args in self.calls))
+        self.assertEqual(sum(args[-2:] == ("login", "--status") for args in self.calls), 1)
+
+    async def test_host_login_is_not_proof_of_a_protected_turn(self):
+        self.sandbox_login = 1
+        report = await self.probe()
+        self.assertFalse(report["available"])
+        self.assertEqual(report["reason"], "isolated_login")
+        self.assertIn("已登录", report["detail"])
+        self.assertIn("不需要单独申请只读授权", " ".join(report["steps"]))
+        self.assertNotIn("agy login", " ".join(report["steps"]))
+        self.assertFalse(report["models"])
+        self.assertEqual(sum(args[-2:] == ("login", "--status") for args in self.calls), 2)
+        self.calls.clear()
+        with self.assertRaisesRegex(gravity.Problem, "只读.*登录"):
+            await self.adapter(model="").run("NATIVE END")
+        self.assertFalse(any(args[0] == self.binary or "--no-server" in args for args in self.calls))
+
+    async def test_abnormal_exit_does_not_imply_missing_isolated_login(self):
+        for code in (2, 65, 137):
+            with self.subTest(code=code):
+                self.calls.clear()
+                self.sandbox_login = code
+                report = await self.probe()
+                self.assertFalse(report["available"])
+                self.assertEqual(report["reason"], "unknown_login")
+                self.assertNotIn("agy login", " ".join(report["steps"]))
+                self.assertFalse(any(args[0] == self.binary or args[-1] == "models" for args in self.calls))
+        self.calls.clear()
+        with self.assertRaisesRegex(gravity.Problem, "检查") as error:
+            await self.adapter(model="").run("NATIVE END")
+        self.assertNotIn("登录", str(error.exception))
+        self.assertFalse(any(args[0] == self.binary or "--no-server" in args for args in self.calls))
+
+    async def test_abnormal_host_exit_does_not_imply_signed_out(self):
+        self.sandbox_login, self.host_login = 1, 2
+        report = await self.probe()
+        self.assertFalse(report["available"])
+        self.assertEqual(report["reason"], "unknown_login")
+        self.assertNotIn("未登录", str(report))
+        self.assertNotIn("运行 agy login 并", str(report["steps"]))
+        self.assertTrue(any(args[0] == self.binary for args in self.calls))
+
+    async def test_offline_login_has_noninteractive_checks_and_explicit_guidance(self):
+        self.sandbox_login = self.host_login = 1
+        report = await self.probe()
+        self.assertFalse(report["available"])
+        self.assertEqual(report["reason"], "login")
+        self.assertIn("agy login --status", " ".join(report["steps"]))
+        self.assertFalse(any(args[-1] == "login" for args in self.calls))
+
+    def test_early_error_uses_isolated_guidance_and_never_echoes_diagnostics(self):
+        for reason, expected in (("please sign in", "登录"), ("model handshake", "启动"),
+                                 ("quota reached", "额度"), ("permission denied", "权限")):
+            stream = gravity._Stream(self.root, self.base, self.events.append, "")
+            with self.subTest(reason=reason), self.assertRaisesRegex(gravity.Problem, expected) as error:
+                stream(dict(event="result", result=dict(status="ERROR", error=reason + " NOT_PUBLIC")))
+            self.assertNotIn("NOT_PUBLIC", str(error.exception))
+            self.assertNotIn("运行 agy 登录", str(error.exception))
+
+    async def test_unsafe_workspace_no_unsigned_cli_or_missing_catalog_means_no_success(self):
+        self.mode = "no-models"
+        self.assertFalse((await self.probe())["available"])
+        self.calls.clear()
+        self.signature = 1
+        self.assertFalse((await self.probe())["available"])
+        self.assertTrue(all(a[0] == "/usr/bin/codesign" for a in self.calls))
+        self.calls.clear()
+        (self.root/".agents").mkdir()
+        (self.root/".agents/hooks.json").touch()
+        self.assertEqual((await self.probe())["reason"], "workspace")
+        self.assertFalse(self.calls)
 
     async def test_fresh_isolated_turns_preserve_model_and_emit_public_fields(self):
         adapter = self.adapter()

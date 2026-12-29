@@ -38,8 +38,15 @@ async def _probe():
             return "asleep"
         if status.get("vm_running") is not True or status.get("ready") is not True:
             return "unknown"
-        # Local Desktop can stay open with internet access disabled. Do not
-        # require network_open, a plugin grant, a CLI login or a bound project.
+        return await desktop_presence()
+    except (cage.CageError, OSError, ValueError, TypeError, RecursionError):
+        return "unknown"
+
+
+async def desktop_presence():
+    """Read Desktop only after the caller has verified the VM is awake."""
+    # A Desktop can stay open without internet, a CLI login or a bound project.
+    try:
         rc, output = await cage._short(["agent", "request", "GET", "/api/claude-desktop"], timeout=5)
         if not rc:
             reply = json.loads(output)
@@ -84,7 +91,11 @@ class _Events:
 
     def __init__(self, home):
         self.log = home / "logs/events.jsonl"
-        self.markers = tuple(home / name for name in ("control.json", "environment.json", "account.json"))
+        # Watch only the directory entry, never read the account file. Its
+        # atomic replacement need not change the Desktop process at all.
+        self.markers = tuple(home / name for name in ("control.json", "environment.json", "account.json",
+                                                      "claude-accounts.json"))
+        self.account_changed = False
         self.previous = self._snapshot()
         self.offset = self.previous[0][2] if self.previous[0] else 0
 
@@ -94,6 +105,7 @@ class _Events:
     def changed(self):
         old, before = self.previous
         current, now = self.previous = self._snapshot()
+        self.account_changed = before[-1] != now[-1]
         if current == old:
             return now != before
         start = self.offset
@@ -132,6 +144,7 @@ def _home():
 class _Presence:
     def __init__(self, emit):
         self.emit = emit
+        self.on_account_change = None
         self.closed = False
         self.requested = asyncio.Event()
         self.tasks = asyncio.create_task(self._listen()), asyncio.create_task(self._read())
@@ -143,6 +156,8 @@ class _Presence:
             with closing(Notices(events.log, *events.markers)) as notices:
                 while not self.closed:
                     if events.changed():
+                        if events.account_changed and self.on_account_change:
+                            self.on_account_change()
                         self.refresh()
                     await notices.wait()
         except (Problem, OSError, ValueError, NotImplementedError):

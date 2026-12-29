@@ -130,7 +130,7 @@ def _batch_stage(run, active, paused):
     if vote == "blocked" or run.get("guardError"):
         return "审批受阻", "blocked"
     if run.get("blocker") or run.get("intent") == "blocked":
-        return "任务受阻", "blocked"
+        return "规划受阻", "blocked"
     if status == "error" or any(s.get("status") == "error" for s in _rows(run.get("steps"))):
         return "执行失败", "blocked"
     if active and (paused or status == "paused"):

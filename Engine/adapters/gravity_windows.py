@@ -109,13 +109,15 @@ def _installation(root):
     return binary, ps, temp, env
 
 
-async def _invoke(args, cwd, env, *, payload=None, stream=None):
+async def _invoke(args, cwd, env, *, payload=None, stream=None, discard=False):
     """Bound all stdout before decoding. Never mix diagnostics into the public stream."""
     proc = await winjob.spawn(
         *args, cwd=cwd, env=env, limit=MAX_LINE if stream else MAX_PROBE,
         stdin=asyncio.subprocess.PIPE if payload is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        stdout=asyncio.subprocess.DEVNULL if discard else asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
+        if discard:
+            return await proc.wait(), b""
         if payload is not None:
             proc.stdin.write(payload)
             await proc.stdin.drain()
@@ -183,27 +185,54 @@ def _models(raw):
     return [dict(id=k, label=v) for k, v in rows.items()]
 
 
-async def discover(workspace: str) -> dict:
+async def test_connection(workspace: str) -> dict:
+    return await discover(workspace, diagnostic=True)
+
+
+async def discover(workspace: str, *, diagnostic=False) -> dict:
     result = dict(available=False, bound=False, monitorBound=False, models=[], sessions=[], actions=[])
+    checks = []
+    if diagnostic:
+        result.update(checks=checks, steps=[])
     try:
         root = _workspace(workspace)
         _check_extensions(root)
-        async with asyncio.timeout(20), _client(root) as (binary, cwd, env):
+        async with asyncio.timeout(28 if diagnostic else 20), _client(root) as (binary, cwd, env):
+            if diagnostic:
+                checks.append(dict(label="项目和 CLI", status="ok", detail="已验证本机目录、Google 签名与命令行版本。"))
+                code, _ = await _invoke([binary, "login", "--status"], cwd, env, discard=True)
+                if code:
+                    detail = "Antigravity 命令行未确认登录。桌面登录状态独立。"
+                    checks.append(dict(label="命令行账号", status="fail", detail=detail))
+                    result.update(detail=detail, steps=["在 PowerShell 运行 agy login --status 核对命令行账号。",
+                                                        "若未登录，运行 agy login 完成浏览器登录。",
+                                                        "返回工作间，点击「重新测试」。"])
+                    return result
+                checks.append(dict(label="命令行账号", status="ok", detail="已登录。未创建会话。"))
             code, raw = await _invoke([binary, "models"], cwd, env)
             if code or not raw.strip():
-                raise Problem(_LOGIN)
+                raise Problem("命令行已登录，未能读取模型列表。" if diagnostic else _LOGIN)
             models = _models(raw)
         detail = ("Antigravity CLI 每轮独立运行，不连接桌面会话。只读使用计划模式并禁止写入，"
                   "仅授权的 Worker 可编辑。所有角色禁用命令和 MCP，CLI 可能保留任务记录。")
         result.update(available=True, detail=detail, models=models)
+        if diagnostic:
+            checks.append(dict(label="模型列表",status="ok" if len(models)>1 else "warn",
+                               detail=f"已读取 {len(models)-1} 个模型。" if len(models)>1 else "尚未识别可选模型。"))
+            if len(models)==1:
+                result["steps"]=["运行 agy models 核对模型列表，再重新测试。"]
         if len(models) == 1:
             result.update(modelNote="未识别模型列表，仅显示 CLI 默认模型。")
     except Problem as error:
         result.update(detail=str(error))
     except TimeoutError:
-        result.update(detail="检查 Antigravity CLI 超时。" + _LOGIN)
+        result.update(detail="检查 Antigravity CLI 超时。" + ("" if diagnostic else _LOGIN))
     except (OSError, ValueError, RuntimeError):
         result.update(detail="无法检查工作间或 Antigravity CLI。" + _INSTALL)
+    if diagnostic and not result["available"]:
+        checks.append(dict(label="模型列表" if len(checks)>1 else "运行环境", status="fail", detail=result["detail"]))
+        result["steps"] = (["检查网络和模型权限，运行 agy models 确认可用模型。"] if len(checks)>2 else
+                           ["在 PowerShell 运行 agy --version，使用官方 CLI，并核对项目信任设置。"])
     return result
 
 
@@ -327,6 +356,9 @@ class _Stream:
         self.model = ""
         self.steps = {}
 
+    def _failure(self, reason):
+        return "Antigravity CLI 本轮未完成。" + _LOGIN
+
     def __call__(self, event):
         if self.blocked:
             raise Problem(_UNMANAGED)
@@ -367,7 +399,7 @@ class _Stream:
                     raise Problem("Antigravity CLI 拒绝本次操作，请检查项目权限。")
                 if re.search(r"quota|rate limit", reason, re.I):
                     raise Problem("Antigravity CLI 暂无可用额度或已达到调用频率限制。")
-            raise Problem("Antigravity CLI 本轮未完成。" + _LOGIN)
+            raise Problem(self._failure(reason))
         if not self.cid or data.get("conversation_id") != self.cid:
             raise Problem(_INVALID)
         if self.managed and _native_dispatch(data):

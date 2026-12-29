@@ -2,6 +2,8 @@
 import base64
 import hashlib
 import importlib.util
+from itertools import combinations
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -14,6 +16,20 @@ spec.loader.exec_module(pack_web)
 
 
 class TestLocalPage(unittest.TestCase):
+    def test_first_run_preview_matches_the_real_roster_for_every_leader(self):
+        import roster
+        doc = pack_web.bundle(ROOT / 'Web')
+        data = re.search(r'const starterPlans = (\{[^;]+\});', doc)
+        self.assertIsNotNone(data)
+        previews = json.loads(data[1])
+        self.assertEqual(len(previews),80)
+        for count in range(1,len(roster.SOURCES)+1):
+            for group in combinations(roster.SOURCES,count):
+                for leader in group:
+                    choices = [leader, *(i for i in group if i != leader)]
+                    expected = [b["provider"] for b in roster.starter(choices)]
+                    self.assertEqual(previews[",".join(choices)],expected)
+
     def test_pack_all_static_assets_with_exact_policy(self):
         folder = ROOT / 'Web'
         doc = pack_web.bundle(folder)

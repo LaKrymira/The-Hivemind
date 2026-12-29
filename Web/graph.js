@@ -313,6 +313,8 @@ function station(n){
 function graph(){
  if(!$('view').clientWidth)return;
  const {list,links}=nodePlan();
+ // A state packet can arrive mid-gesture or between replay steps.
+ const drag=board.gesture,replay=flights.replay,step=replay?.items[replay.index];
  const keys=new Set(list.map(n=>n.key));
  for(const [key,node] of board.nodes){
   if(!keys.has(key)){node.el.remove();board.nodes.delete(key)}
@@ -334,7 +336,9 @@ function graph(){
    const act=b?activityOf(b).kind:'';
    el.style.setProperty('--tint',roleColors[role]||roleColors.king);
    const cls=['station',n.hub?'hub':n.small?'smallCard':'card',n.agent,n.wide?'wideName':'',role||'',act,
-              n.key===ui.selected?'chosen':'',board.gesture?.key===n.key&&board.gesture.moved?'moving':''].filter(Boolean).join(' ');
+              n.key===ui.selected?'chosen':'',drag?.key===n.key&&drag.moved?'moving':'',
+              drag?.target===n.key&&drag.key!==n.key&&drag.parent===n.parent?'swapTarget':'',
+              step?.source===n.key||step?.target===n.key?'onTrack':''].filter(Boolean).join(' ');
    if(el.className!==cls)el.className=cls;
    if(!n.small&&!n.hub)el.dataset.card=n.key;
    else delete el.dataset.card;

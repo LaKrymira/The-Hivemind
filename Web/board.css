@@ -16,8 +16,17 @@
 #brandIcon{width:32px;height:32px}
 #folder{font-size:13px;color:var(--ink);gap:8px}
 #folder svg{color:var(--faint)}
-#links{gap:9px;color:var(--muted)}
-#links svg{display:none}
+.connectionTools{display:flex;gap:5px;align-items:center;flex-shrink:0}
+#links{gap:7px;color:var(--muted);padding:6px 7px 6px 10px;min-height:31px}
+#links svg{opacity:.78;transition:transform .16s ease-out}
+#links:hover,#links:focus-visible{color:var(--ink)}
+#links[aria-expanded=true] svg{transform:rotate(180deg)}
+#repairConnections{background:var(--honeyBg);color:var(--tone);border-color:color-mix(in srgb,var(--gold) 36%,transparent);
+ font-weight:580;font-size:12px;min-height:31px;gap:5px;padding:5px 9px;border-radius:9px}
+#repairConnections:enabled:hover{background:color-mix(in srgb,var(--gold) 20%,var(--bg));border-color:var(--gold)}
+#repairConnections:enabled:active{background:color-mix(in srgb,var(--gold) 28%,var(--bg))}
+@media(prefers-contrast:more){#repairConnections{border-color:currentColor}}
+@media(prefers-reduced-motion:reduce){#repairConnections:active,#links:active{transform:none}}
 #quotaFloat{color:var(--muted);font-size:12px;font-weight:540;border:1px solid var(--line);gap:7px;background:var(--bg);padding:6px 10px;border-radius:9px;box-shadow:0 1px 2px #45330c06;margin-right:4px}
 #quotaFloat.on{background:var(--honeyBg);color:var(--tone);border-color:color-mix(in srgb,var(--gold) 34%,transparent)}
 #quotaFloat:enabled:hover{border-color:var(--soft)}
@@ -262,10 +271,17 @@
  .boardHead{padding-inline:17px}
  .canvasTools{padding-inline:17px}
 }
-@media(max-width:900px){
- :root{--side:278px}.bar{padding-inline:10px;gap:4px}
+@media(max-width:1000px){
  #quotaFloat span{display:none}
  #quotaFloat{padding:5px 6px}
+}
+@media(max-width:880px){
+ #brand span{display:none}
+ #brand{margin-right:1px}
+ #repairConnections{padding-inline:7px}
+}
+@media(max-width:900px){
+ :root{--side:278px}.bar{padding-inline:10px;gap:4px}
  #folder{max-width:158px}.bar .vr{margin:0 2px}
  #rightHead{padding-inline:11px;gap:13px}
  #rightHead button{font-size:12px;gap:4px}

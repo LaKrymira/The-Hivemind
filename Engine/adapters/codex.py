@@ -359,7 +359,9 @@ async def _threads(rpc, tid=None):
     if wincli.IS_WINDOWS:
         # Only a previously verified Studio binding can reach this query.
         params.update(sourceKinds=["appServer"], limit=1)
-    rows = (await rpc.call("thread/list", params)).get("data", [])
+    rows = (await rpc.call("thread/list", params)).get("data")
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        raise CodexError("Codex 未返回有效的项目会话列表。")
     matching = [r for r in rows if r.get("id") and (not tid or r["id"] == tid) and
                 r.get("cwd") and not r.get("archived") and
                 _same_dir(r["cwd"], rpc.workspace) and
@@ -374,6 +376,8 @@ async def _threads(rpc, tid=None):
 def _session_row(rpc, row):
     if wincli.IS_WINDOWS:
         raise CodexError(_WINDOWS_PRIVATE)
+    if any(row.get(k) is not None and not isinstance(row[k], str) for k in ("name", "model")):
+        raise CodexError("Codex 未返回有效的会话信息。")
     tid = _id(row["id"])
     busy = _writer_busy(rpc.home, tid)
     watchable = row.get("historyMode") == "paginated" and hasattr(select, "kqueue")
@@ -436,21 +440,24 @@ async def watch_status(root, session, emit, *, counters=False):
     await _watch_status((home / "state_5.sqlite", home / "thread_history_1.sqlite"), probe, emit)
 
 
+async def _model_info(rpc):
+    catalog = await rpc.call("model/list", {"limit": 100, "includeHidden": False})
+    visible = [m for m in catalog.get("data", []) if isinstance(m.get("model"), str) and m["model"].strip()
+               and not m.get("hidden") and isinstance(m.get("displayName") or "", str)]
+    return {"models": [{"id": m["model"], "label": m.get("displayName") or m["model"]} for m in visible],
+            "defaultModel": next((m["model"] for m in visible if m.get("isDefault")), "")}
+
+
 async def discover(workspace: str) -> dict:
     output = dict(available=False, detail="", models=[], sessions=[], actions=[])
     rpc = None
     try:
         rpc = _RPC(_workspace(workspace))
         await rpc.start()
-        catalog, threads, limits = await asyncio.gather(
-            rpc.call("model/list", {"limit": 100, "includeHidden": False}), _threads(rpc),
-            _quota_snapshot(rpc))
+        catalog, threads, limits = await asyncio.gather(_model_info(rpc), _threads(rpc), _quota_snapshot(rpc))
         if limits:
             output["limits"] = limits
-        output["models"] = [{"id": m["model"], "label": m.get("displayName") or m["model"]}
-                            for m in catalog.get("data", []) if m.get("model") and not m.get("hidden")]
-        output["defaultModel"] = next((m["model"] for m in catalog.get("data", [])
-                                      if m.get("isDefault") and m.get("model") and not m.get("hidden")), "")
+        output.update(catalog)
         output["sessions"] = [_session_row(rpc, row) for row in threads]
         output.update(available=True, detail=(
             "Windows 使用工作台自建的 Codex 专属会话，支持即时追加和中止，不读取或接管其他客户端的会话。"
@@ -462,6 +469,97 @@ async def discover(workspace: str) -> dict:
         if rpc:
             await rpc.close()
     return output
+
+
+# A diagnostic must not surface payloads from malformed replies or transport errors.
+_PROBE_ERRORS = (CodexError, OSError, AttributeError, TypeError, ValueError, KeyError)
+
+
+async def _account_status(rpc):
+    # Discard the response here. It can also contain email, plan, user and workspace identifiers.
+    try:
+        async with asyncio.timeout(8):
+            reply = await rpc.call("account/read", {"refreshToken": False})
+    except _PROBE_ERRORS:
+        return "unknown"
+    if not isinstance(reply, dict) or type(reply.get("requiresOpenaiAuth")) is not bool:
+        return "unknown"
+    account = reply.get("account")
+    if account is None:
+        return "missing" if reply["requiresOpenaiAuth"] else "optional"
+    kind = account.get("type") if isinstance(account, dict) else None
+    if kind == "chatgpt":
+        return "signed_in"
+    if kind in ("apiKey", "amazonBedrock", "gcp"):
+        return "configured"
+    return "unknown"
+
+
+async def test_connection(workspace: str) -> dict:
+    """Read local configuration and scoped metadata only. Never start a thread or a turn."""
+    info = dict(available=False, detail="", models=[], sessions=[], actions=[], checks=[], steps=[])
+
+    def row(label, status, detail):
+        info["checks"].append(dict(label=label, status=status, detail=detail))
+
+    def issue(label, detail, step, status="fail"):
+        row(label, status, detail)
+        info.update(detail=detail, steps=[step, "回到 The Hivemind，点「测试连接」复查。"])
+        return info
+
+    try:
+        root = _workspace(workspace)
+    except (RuntimeError, OSError, ValueError, TypeError):
+        return issue("工作目录", "当前项目目录不可访问。", "重新选择本机项目目录，并检查读取权限。")
+    rpc = _RPC(root)
+    try:
+        try:
+            async with asyncio.timeout(6):
+                await rpc.start()
+        except _PROBE_ERRORS:
+            return issue("Codex CLI", "无法启动 Codex CLI 或连接其本机服务。",
+                         "在终端运行 codex --version。若命令不可用或版本较旧，请安装或更新 Codex CLI。")
+        row("Codex CLI", "ok", "本机服务已响应。")
+        auth = await _account_status(rpc)
+        if auth in ("missing", "unknown"):
+            info["clearAccount"] = True
+            if auth == "missing":
+                return issue("登录状态", "本机 Codex 尚未登录。", "在终端运行 codex login，按提示完成登录。")
+            return issue("登录状态", "无法确认本机 Codex 的登录状态。",
+                         "在终端运行 codex login status 核对登录状态，并检查 Codex CLI 版本。", "unknown")
+        row("登录状态", "ok", {
+            "signed_in": "本机 Codex 显示已登录。",
+            "configured": "Codex 已配置服务凭证，未验证远端权限。",
+            "optional": "当前模型服务无需登录 OpenAI。",
+        }[auth])
+        try:
+            # app-server can wait five seconds for the remote catalog before
+            # serving its local cache. Keep that legitimate fallback in budget.
+            async with asyncio.timeout(12):
+                catalog = await _model_info(rpc)
+        except TimeoutError:
+            return issue("模型列表", "Codex 已连接，读取可用模型超时。",
+                         "请检查网络，稍后重新测试。无需重新登录。", "unknown")
+        except _PROBE_ERRORS:
+            return issue("模型列表", "未能读取 Codex 模型列表。", "请检查 Codex CLI 版本和当前服务的模型配置。")
+        if not catalog["models"]:
+            return issue("模型列表", "Codex 未列出可选模型。", "请在 Codex 中核对当前服务和账号可用的模型。")
+        info.update(catalog)
+        row("模型列表", "ok", f"已读取 {len(info['models'])} 个模型。")
+        if wincli.IS_WINDOWS:
+            row("会话范围", "ok", "Windows 只使用工作台专属会话，不读取其他窗口。")
+        else:
+            try:
+                async with asyncio.timeout(4):
+                    info["sessions"] = [_session_row(rpc, r) for r in await _threads(rpc)]
+            except _PROBE_ERRORS:
+                return issue("项目会话", "未能读取当前项目的 Codex 会话列表。",
+                             "请在 Codex 中核对项目目录，并检查本机的读取权限。")
+            row("项目会话", "ok", f"本次在当前项目中读到 {len(info['sessions'])} 个会话。")
+        info.update(available=True, detail="Codex 本机连接正常。未创建会话或调用模型。")
+        return info
+    finally:
+        await rpc.close()
 
 
 class _FileEvents:
@@ -1234,14 +1332,18 @@ class Adapter:
         if not wincli.IS_WINDOWS and not forked and not self.ephemeral:
             self.emit({"type": "session", "id": tid})
 
-    async def _submit(self, prompt, context=None):
+    async def _submit(self, prompt, context=None, *, images=()):
+        if not self._owned and (context is not None or images):
+            raise CodexError("当前会话由原客户端管理，本次未发送。")
         self._client = str(uuid.uuid4())
-        params = {"threadId": self.session, "input": _input(prompt), "clientUserMessageId": self._client}
+        params = {"threadId": self.session, "input": _input(prompt) if prompt.strip() else [],
+                  "clientUserMessageId": self._client}
         if context is not None:
-            if not self._owned:
-                raise CodexError("当前会话由原客户端管理，本次未发送。")
             params["additionalContext"] = context
         if self._owned:
+            # Inline only in this turn's user input, never in reusable context or the desktop queue.
+            for image in images:
+                params["input"].append({"type": "image", "url": f"data:{image['mime']};base64,{image['data']}"})
             policy = {"type": "readOnly", "networkAccess": False}
             if self.write:
                 policy = {"type": "workspaceWrite", "networkAccess": False,
@@ -1266,7 +1368,7 @@ class Adapter:
             if not self._turn:
                 self._status("已送入原 Codex 队列，等待原客户端接收。当前回合不会被打断")
 
-    async def run_hive(self, goal: str, rules: str, notes: str) -> str:
+    async def run_hive(self, goal: str, rules: str, notes: str, *, images=()) -> str:
         """Only the actual user input becomes the thread preview and visible question."""
         if self._allow_external:
             raise CodexError("不能替换原客户端的会话资料。")
@@ -1276,10 +1378,12 @@ class Adapter:
         for i in range(0, len(notes), 8000):
             key = f"hive_notes_{i // 8000:03d}"
             context[key] = {"kind": "untrusted", "name": key, "value": notes[i:i + 8000]}
-        return await self.run(goal, context=context)
+        return await self.run(goal, context=context, images=images)
 
-    async def run(self, prompt: str, *, context=None) -> str:
-        if not prompt.strip():
+    async def run(self, prompt: str, *, context=None, images=()) -> str:
+        if images and self._allow_external:
+            raise CodexError("不能向接入的 Codex 原会话发送图片，请选择工作台专属会话。")
+        if not images and not prompt.strip():
             raise CodexError("消息为空")
         if self._answer:
             raise CodexError("此 Codex 会话正在处理另一回合")
@@ -1289,7 +1393,7 @@ class Adapter:
                 if self._closed:
                     raise CodexError("Codex 会话已断开")
                 await self._connect()
-                await self._submit(prompt, context)
+                await self._submit(prompt, context, images=images)
             # Cancellation must leave the receipt live for cancel() to interrupt
             # the owning turn. Consume the receipt only here or in finally.
             await asyncio.wait((self._answer,))

@@ -33,6 +33,7 @@
  function defaultPreferences() {
   return {
    supervisorOnly: true,
+   dispatchDefaults: dispatchDefaults(null),
    trimInternal: true,
    privateMode: false,
    accent: 'honey',
@@ -66,6 +67,7 @@
   const baseURL = typeof local.baseURL === 'string' ? local.baseURL.trim() : base.local.baseURL;
   return {
    supervisorOnly: src.supervisorOnly !== false,
+   dispatchDefaults: dispatchDefaults(src),
    trimInternal: src.trimInternal !== false,
    privateMode: !!src.privateMode,
    accent,
@@ -129,6 +131,7 @@
   const norm = normalizePreferences(pref);
   return {
    supervisorOnly: norm.supervisorOnly,
+   dispatchDefaults: norm.dispatchDefaults,
    trimInternal: norm.trimInternal,
    privateMode: norm.privateMode,
    accent: norm.accent,
@@ -189,6 +192,35 @@
   </div>`;
  }
 
+ function renderDispatchDefaults() {
+  const p = state.draft.dispatchDefaults;
+  const field = (id, key, label, options) =>
+   `<label class="prefField"><span class="prefFieldLabel">${label}</span>
+    <select id="${id}" data-dispatch-field="${key}">${options.map(([value, text]) =>
+     `<option value="${value ?? ''}" ${value === p[key] ? 'selected' : ''}>${text}</option>`).join('')}</select></label>`;
+  return `<section class="prefCard" id="prefDispatchDefaults" aria-labelledby="prefDispatchTitle">
+   <div class="prefRow">
+    <div class="prefRowText">
+     <div class="prefRowTitle" id="prefDispatchTitle">默认分配方式</div>
+     <div class="prefRowDesc">新项目沿用以下选项。当前项目在派工时点「记为项目默认」，之后按已选成员直接发送。</div>
+    </div>
+    <button type="button" class="soft" data-pref-act="reset-dispatch" aria-label="恢复默认分配设置">恢复默认</button>
+   </div>
+   <div class="prefDispatchGrid">
+    ${field('prefDispatchMode', 'mode', '主对话', [['auto','自动派工'],['full','整条流水线']])}
+    ${field('prefTeamwork', 'teamwork', '组员分工', [['balanced','按需分工'],['shared','多人协作']])}
+    ${field('prefIntent', 'intent', '交付方式', [['','自动判断'],['deliver','交付成果'],['edit','修改文件']])}
+    ${field('prefRouter', 'router', '分工负责人', [[true,'优先独立 Router'],[false,'本轮负责人']])}
+    ${field('prefHelperLimit', 'helperLimit', '临时子智能体上限', [[null,'跟随 Router'],...helperChoices.map(n=>[n,n||'关闭'])])}
+    <label class="prefField"><span class="prefFieldLabel">工作台调用上限（轮）</span>
+     <input id="prefCallLimit" type="number" inputmode="numeric" min="0" max="${maxCalls}" step="1" required
+      value="${escapeAttr(p.callLimit)}" aria-describedby="prefDispatchHint prefDispatchError"></label>
+   </div>
+   <div id="prefDispatchError" class="prefInlineError" role="alert"></div>
+   <div class="prefRowDesc" id="prefDispatchHint">整条流水线按角色执行，其余选项仅用于自动派工。多人协作需开启“仅主管对接”并有至少两位 Worker 或 Reviewer。助手跟随 Router 时，独立 Router 可用 2 个名额，其他情况关闭。调用上限填 0 沿用 ${maxCalls} 轮。</div>
+  </section>`;
+ }
+
  function renderGeneralTab() {
   const d = state.draft;
   const accentsHtml = Object.entries(ACCENTS).map(([key, item]) => {
@@ -199,6 +231,7 @@
   }).join('');
 
   return `<div class="prefStack" role="tabpanel" id="prefPanel-general" aria-labelledby="prefTab-general">
+   ${renderDispatchDefaults()}
    <div class="prefCard">
     <div class="prefRow">
      <div class="prefRowText">
@@ -793,6 +826,7 @@
   const rawBase = String(d.local.baseURL || '').trim();
   return {
    supervisorOnly: d.supervisorOnly !== false,
+   dispatchDefaults: { ...d.dispatchDefaults },
    trimInternal: d.trimInternal !== false,
    privateMode: !!d.privateMode,
    accent: Object.prototype.hasOwnProperty.call(ACCENTS, d.accent) ? d.accent : 'honey',
@@ -928,6 +962,13 @@
  function handleSave() {
   if (state.saving) return;
   if (state.tab === 'updates' && !hasChanges()) return dismiss();
+  if (!Number.isInteger(state.draft.dispatchDefaults.callLimit)) {
+   switchTab('general');
+   $('prefDispatchError').textContent = `调用上限请输入 0 至 ${maxCalls} 的整数。`;
+   $('prefCallLimit').setAttribute('aria-invalid', 'true');
+   $('prefCallLimit').focus();
+   return;
+  }
   if (!validateRates()) return;
   const localTyped = String(state.draft.local.baseURL || '').trim();
   if (!validateLocalURL(state.draft.local.enabled || !!localTyped)) {
@@ -979,6 +1020,10 @@
    }else post('provideCredential',{provider:val});
   } else if (act === 'tab') {
    switchTab(val);
+  } else if (act === 'reset-dispatch') {
+   state.draft.dispatchDefaults = dispatchDefaults(null);
+   $('prefDispatchDefaults').outerHTML = renderDispatchDefaults();
+   document.querySelector('[data-pref-act="reset-dispatch"]').focus({preventScroll:true});
   } else if (act === 'add-rate') {
    changeRateList();
   } else if (act === 'remove-rate') {
@@ -1044,6 +1089,15 @@
 
  function onModalInput(e) {
   const t = e.target;
+  if (t.id === 'prefCallLimit') {
+   const value = readCallLimit(t);
+   state.draft.dispatchDefaults.callLimit = value ?? t.value;
+   if (value !== null) {
+    t.removeAttribute('aria-invalid');
+    $('prefDispatchError').textContent = '';
+   }
+   return;
+  }
   if (t.dataset.rateField && t.tagName === 'INPUT') return editRate(t);
   switch (t.id) {
    case 'prefLocalBaseURL':
@@ -1079,6 +1133,12 @@
 
  function onModalChange(e) {
   const t = e.target;
+  if (t.dataset.dispatchField) {
+   const key = t.dataset.dispatchField;
+   state.draft.dispatchDefaults[key] = key === 'router' ? t.value === 'true' :
+    key === 'helperLimit' ? (t.value ? Number(t.value) : null) : t.value;
+   return;
+  }
   if (t.dataset.rateField && t.tagName === 'SELECT') return editRate(t);
   switch (t.id) {
    case 'prefAutoUpdate':
@@ -1190,6 +1250,7 @@
   state.localAuto = '';
   state.models={local:[],dsh:['deepseek-flash','deepseek-v4-pro']};
   state.draft = cloneDraft(typeof S === 'object' ? S?.preferences : null);
+  state.initialMode = state.draft.dispatchDefaults.mode;
   state.localPreset = detectLocalPreset(state.draft.local.baseURL);
   state.saving = false;
   state.saveFeedback = null;
@@ -1207,10 +1268,36 @@
   $('prefTab-' + targetTab)?.focus({ preventScroll: true });
  }
 
+ function saveDispatchDefaults(preset, complete, project=null) {
+  const token = 'dispatch-' + (++serial);
+  state.dispatchRequest = { token, complete, root:S.root };
+  try {
+   post('savePreferences', { dispatchDefaults: preset, token, ...project });
+  } catch {
+   preferencesResult({operation:'dispatch', token, ok:false, detail:'暂时无法保存默认分配设置，请重试。'});
+  }
+ }
+
  function preferencesResult(packet) {
   if (!packet || typeof packet !== 'object') return;
   const op = packet.operation;
   const provider = packet.provider === 'local' || packet.provider === 'dsh' ? packet.provider : '';
+
+  if (op === 'dispatch') {
+   const request = state.dispatchRequest;
+   if (!request || request.token !== packet.token) return;
+   delete state.dispatchRequest;
+   if (request.root !== S.root) return;
+   if (packet.ok && packet.preferences) {
+    S.preferences.dispatchDefaults = dispatchDefaults(packet.preferences);
+    if (Object.hasOwn(packet.preferences,'projectDispatch')) S.preferences.projectDispatch=packet.preferences.projectDispatch;
+    if (Object.hasOwn(packet.preferences,'projectUsesIsolation')) S.preferences.projectUsesIsolation=packet.preferences.projectUsesIsolation;
+    if (packet.preferences.dispatchScope) S.preferences.dispatchScope=packet.preferences.dispatchScope;
+    composeRecipient(ui.target==='flow'?null:find(ui.target));sendState();
+   }
+   request.complete(packet);
+   return;
+  }
 
   if (op === 'credential') {
    if(packet.ok&&packet.preferences)S.preferences=packet.preferences;
@@ -1255,6 +1342,7 @@
     const nextPrefs = packet.preferences || buildPayloadPreferences();
     if (typeof S === 'object' && S !== null) S.preferences = nextPrefs;
     applyPreferences(nextPrefs);
+    if (state.initialMode !== dispatchDefaults(nextPrefs).mode) restoreDispatchMode(true);
     state.saveFeedback = null;
     if (ui.dialog==='preferences'&&state.credentialAfterSave){
      const provider=state.credentialAfterSave;state.credentialAfterSave='';
@@ -1281,6 +1369,7 @@
  }
 
  window.openPreferences = openPreferences;
+ window.saveDispatchDefaults = saveDispatchDefaults;
  window.applyPreferences = applyPreferences;
  window.preferencesResult = preferencesResult;
  window.refreshAppUpdate = refreshAppUpdate;

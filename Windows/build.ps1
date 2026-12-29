@@ -40,8 +40,8 @@ function Copy-RuntimeNotices {
 function Assert-Portable {
     $required = @('The Hivemind.exe', 'The Hivemind.dll', 'The Hivemind.runtimeconfig.json',
         'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll',
-        'Web\index.html', 'Engine\main.py', 'Engine\balance.py', 'Engine\updates.py',
-        'Engine\https_client.py', 'Engine\Handbook\Models.md', 'Engine\Handbook\hivemind-supervisor\SKILL.md',
+        'Web\index.html', 'Engine\main.py', 'Engine\attachments.py', 'Engine\balance.py', 'Engine\connection.py', 'Engine\updates.py',
+        'Engine\https_client.py', 'Engine\Handbook\Models.md', 'Engine\Handbook\novice.md', 'Engine\Handbook\hivemind-supervisor\SKILL.md',
         'Python\python.exe', 'Python\LICENSE.txt', 'Licenses\WebView2-LICENSE.txt', 'Licenses\WebView2-NOTICE.txt')
     if (!$FrameworkDependent) {
         $required += 'Licenses\Microsoft.NETCore.App.Runtime.win-x64-LICENSE.TXT',

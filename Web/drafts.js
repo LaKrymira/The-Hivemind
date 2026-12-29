@@ -14,7 +14,9 @@ const drafts=(()=>{
   !(state.preferences?.privateMode&&(b.attached||['peer','gravity'].includes(b.provider)));
  function park(leaving=false){
   const target=ui.target,recipient=owner(target);
-  if(box.value&&box.value.length<=box.maxLength&&absolute(S.root)&&(recipient||target==='flow')){
+  if(ticket&&ticket.images!==imageInput.version())ticket=null;
+  // An image-only send still has a receipt. Park its token, never the pixels.
+  if((box.value||ticket)&&box.value.length<=box.maxLength&&absolute(S.root)&&(recipient||target==='flow')){
    const id=key(target);
    parked.delete(id);
    parked.set(id,{root:S.root,target,privacy:privateRoom(),recipient:recipient?.id,endpoint:endpoint(recipient),
@@ -26,11 +28,13 @@ const drafts=(()=>{
  }
  function take(target){
   const id=key(target),entry=parked.get(id);
-  if(!entry||entry.recipient&&!permitted(find(entry.recipient)))return;
+  if(!entry||entry.recipient&&!permitted(find(entry.recipient))){imageInput.sync();return}
   parked.delete(id);
   box.value=entry.value;ticket=entry.ticket;
   box.setSelectionRange(entry.start,entry.end,entry.direction);
   toast(ticket?'已恢复草稿，正在等待发送回执。':'已恢复未发送的草稿，请核对收件人。');
+  imageInput.sync();
+  if(ticket)ticket.images=imageInput.version();
   return true;
  }
  // Save against the old packet before replacing S. A newly restricted direct
@@ -71,8 +75,12 @@ const drafts=(()=>{
   if(change==='room'){
    const restore=last||main;
    if(restore){
-    conversation.mode=restore.mode;
-    conversation.leader=canLead(find(restore.leader))?restore.leader:'';
+    // A parked direct chat may outlive the main send that was pending on exit.
+    // Only an actual main draft overrides the room's current default.
+    if(main){
+     conversation.mode=main.mode;
+     conversation.leader=canLead(find(main.leader))?main.leader:'';
+    }
     if(main&&S.runs.some(r=>r.id===main.follow)&&main.endpoint===endpoint(owner('flow')))conversation.follow=main.follow;
     if(restore.target!=='flow'&&permitted(find(restore.target)))ui.selected=ui.target=restore.target;
    }
@@ -81,37 +89,50 @@ const drafts=(()=>{
   if(removed)toast('收件人已移除或更换，已清除对应草稿。',true);
   else if(change==='restricted'||change==='room'&&last)toast('收件人当前不可用，草稿已留在原对话。');
   else if(change==='privacy')toast('已切换协作模式，草稿留在原模式中。');
+  imageInput.sync();
  }
  // A receipt refers to one revision, even if another room contains identical
  // text. Editing detaches the revision without retaining an extra input copy.
- function begin(follow){
+ function begin(follow,revision){
   ui.progress=Date.now()+'-'+(++sequence);
-  ticket={token:ui.progress,follow};
+  ticket={token:ui.progress,target:ui.target,follow,images:imageInput.version(),revision,
+   address:drafts.address(),scope:S.preferences?.dispatchScope,project:projectPlan()?.revision};
  }
+ function preflight(packet){
+  if(!acceptedLocal(packet)||ui.target!=='flow'||ticket.target!=='flow'||ticket.address!==drafts.address()||
+    ticket.scope!==S.preferences?.dispatchScope||ticket.project!==projectPlan()?.revision)return null;
+  const report=packet.connection;
+  if(report?.provider!=='gravity'||report.status!=='fail')return null;
+  return ticket.revision===report.desktopRevision?report:{...report,desktopRevision:undefined};
+ }
+ const localReceipt=packet=>!!packet.token&&packet.token===ui.progress&&(packet.root===undefined||packet.root===S.root);
+ const acceptedLocal=packet=>localReceipt(packet)&&ticket?.token===packet.token&&ticket.images===imageInput.version();
  function finish(packet,accepted){
   const token=packet.token;
   if(!token)return false;
-  const local=token===ui.progress&&(packet.root===undefined||packet.root===S.root);
+  const local=localReceipt(packet);
   let completed;
   if(local&&ticket?.token===token){
-   completed=ticket;ticket=null;
-   if(accepted)box.value='';
+   if(acceptedLocal(packet))completed=ticket;
+   ticket=null;
+   if(accepted&&completed){box.value='';imageInput.clear()}
   }
   for(const [id,entry] of parked){
    if(entry.ticket?.token!==token||packet.root!==undefined&&packet.root!==entry.root)continue;
    completed=entry.ticket;
-   if(accepted)parked.delete(id);else entry.ticket=null;
+   if(accepted||!entry.value)parked.delete(id);else entry.ticket=null;
    break;
   }
   if(local){
    if(accepted&&completed?.follow&&completed.follow===conversation.follow)conversation.follow='';
    ui.progress='';
+   if(accepted&&completed?.target==='flow')restoreDispatchMode();
   }
   return local;
  }
  box.addEventListener('input',()=>{ticket=null});
- return {prepare,resume,park,take,begin,finish,permitted,
-  address:()=>JSON.stringify([key(ui.target),supervised(),conversation.mode,conversation.follow,
-   ui.target==='flow'&&S.bees.filter(b=>b.enabled).map(b=>[endpoint(b),b.role,!!b.sourceDisabled,!!b.write])]),
+ return {prepare,resume,park,take,begin,finish,acceptedLocal,preflight,permitted,
+  address:()=>JSON.stringify([key(ui.target),owner(ui.target)?.model,supervised(),ui.target==='flow'&&[conversation.mode,conversation.follow,
+   S.bees.filter(b=>b.enabled).map(b=>[endpoint(b),b.model,b.role,!!b.sourceDisabled,!!b.write])]]),
   get:target=>parked.get(key(target))?.value};
 })();

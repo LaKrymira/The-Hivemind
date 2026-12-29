@@ -270,6 +270,18 @@ window.nativeCheck = {
         }
         requireThat(S.messages.length===0&&S.runs.length===0,'reading Markdown started a task');
     },
+    async connectionTest() {
+        const before=JSON.stringify([S.messages,S.runs]);
+        fill('prompt','NATIVE_TEST unsent draft');
+        click('#testLinks');
+        await wait(()=>ui.dialog==='connectionTest'&&
+                   query('#overlay [data-act="testLinks"]')?.disabled===false,'manual connection results');
+        requireThat(document.querySelectorAll('#testSources [data-level="ok"]').length===3&&
+                    !S.busy&&JSON.stringify([S.messages,S.runs])===before,'check started a task or failed');
+        click('#overlay .modalHead [data-act="dismiss"]');
+        requireThat($('prompt').value==='NATIVE_TEST unsent draft','check discarded draft');
+        fill('prompt','');
+    },
     async automatic() {
         requireThat(isAuto()&&$('rightHead').textContent.includes('主对话'), 'default group mode');
         fill('prompt','NATIVE_TEST AUTO 只读核对入口');
@@ -277,7 +289,15 @@ window.nativeCheck = {
         const liaison=member('Liaison1');
         click('input[name="intent"][value="deliver"]');
         click('#modalContent [data-person="'+liaison.id+'"]');
-        click('#overlay [data-act="confirmed"]');
+        fill('callLimit','24');
+        click('#rememberDispatch');
+        await wait(()=>roomDefaults().intent==='deliver'&&roomDefaults().callLimit===24&&projectPlan()&&
+                   $('rememberDispatch')?.textContent==='已是默认','persist dispatch from confirmation');
+        requireThat(!S.busy&&!S.runs.length&&$('prompt').value.includes('NATIVE_TEST AUTO')&&
+                    !query('#modalContent [data-person="'+liaison.id+'"]').checked,'saving submitted or lost selection');
+        click('#overlay .modalHead [data-act="dismiss"]');
+        click('#send');
+        requireThat(!ui.dialog,'saved room unexpectedly asked again');
         await wait(()=>query('.stepFold .streaming')?.textContent.includes('分工进行中'),'public step stream');
         requireThat(!$('inbox').textContent.includes('INTERNAL-PLAN-JSON'),'raw planner stream leaked');
         await wait(()=>!S.busy&&S.runs[0]?.status==='done','automatic dispatch');
@@ -302,7 +322,10 @@ window.nativeCheck = {
         click('.exchange [data-act="follow"]');
         requireThat(!$('followUp').hidden&&conversation.follow===firstId,'followup anchor');
         fill('prompt','NATIVE_TEST AUTO 再次确认');
-        click('#send');click('#overlay [data-act="confirmed"]');
+        click('#recipient .targetBtn');click('#popover [data-act="reviewDispatch"]');
+        requireThat(query('input[name="intent"][value="deliver"]').checked,'follow-up did not remember default');
+        click('input[name="intent"][value=""]'); // Allow the supervisor to answer this question alone.
+        click('#overlay [data-act="confirmed"]');
         await wait(()=>!S.busy&&S.runs.length===2&&S.runs[0].status==='done','followup reply');
         requireThat(S.runs[0].thread===firstId&&S.runs[0].total===1&&S.runs[0].summary==='同一任务的追问答复'
                     &&document.querySelectorAll('.topic').length===1&&!query('.runFold')&&$('followUp').hidden,
@@ -319,7 +342,10 @@ window.nativeCheck = {
         await wait(()=>!ui.dialog&&find(b)?.write,'save synthetic worker permission');
         click('#selected [data-act="unselect"]');
         fill('prompt','NATIVE_TEST EDIT 创建文件并读回核对');
-        click('#send');click('input[name="intent"][value="edit"]');
+        click('#send');
+        requireThat(query('input[name="intent"][value="deliver"]').checked&&$('callLimit').value==='24',
+                    'saved defaults missing on next task');
+        click('input[name="intent"][value="edit"]');
         click('#overlay [data-act="confirmed"]');
         const tile=()=>query('.presenceMember[data-id="'+b+'"]')?.textContent||'';
         await wait(()=>S.busy&&find(b).contextLive&&tile().includes('已唤醒')&&tile().includes('9%'),'live worker context');
@@ -350,6 +376,37 @@ window.nativeCheck = {
         requireThat(ui.dialog==='confirm'&&$('dialogTitle').textContent.includes('原会话'),'queue must be confirmed');
         click('#overlay [data-act="dismiss"]');
         fill('prompt','');
+    },
+    async images() {
+        const cage = S.bees.find(b=>b.provider==='cage');
+        selectMember(cage.id);
+        const data=new DataTransfer(),canvas=document.createElement('canvas');
+        canvas.width=690;canvas.height=520;
+        const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(canvas.width,canvas.height);
+        let seed=7;
+        for(let i=0;i<pixels.data.length;i++){
+            seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+            pixels.data[i]=i%4===3?255:seed>>>24;
+        }
+        ctx.putImageData(pixels,0,0);
+        const png=await new Promise(resolve=>canvas.toBlob(resolve));
+        for(let i=0;i<4;i++)data.items.add(new File([png],'offline-'+i+'.png',{type:'image/png'}));
+        const picker=$('imageFiles'),tray=$('imageTray');
+        picker.files=data.files;picker.dispatchEvent(new Event('change',{bubbles:true}));
+        await new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>{observer.disconnect();reject(Error('image encoding timeout'))},10000);
+            const observer=new MutationObserver(()=>{
+                if(!imageInput.busy()){observer.disconnect();clearTimeout(timer);resolve()}
+            });
+            observer.observe(tray,{attributes:true,subtree:true});
+        });
+        const batch=imageInput.payload(),serialized=JSON.stringify(batch);
+        requireThat(batch.length===4&&serialized.length>800000&&serialized.length<1610000,'packed images');
+        fill('prompt','NATIVE_TEST IMAGE');click('#send');
+        await wait(()=>!S.busy&&S.messages.at(-1)?.text==='NATIVE_IMAGE_OK','native image delivery');
+        requireThat(tray.hidden&&!imageInput.has()&&!$('prompt').value&&S.messages.at(-2).imageCount===4&&
+            !JSON.stringify(S).includes(batch[0].data.slice(-200)),'raw image remained in app state');
+        selectMember();
     },
     async restore() {
         await wait(() => S.files.some(f => f.path === 'current.txt'), 'second watcher');

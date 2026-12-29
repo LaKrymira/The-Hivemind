@@ -34,7 +34,7 @@ internal sealed partial class MainWindow : Form
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> Commands = new(StringComparer.Ordinal)
     {
-        "setSources", "promote", "savePreferences", "testPreferences", "discover", "preview",
+        "setSources", "promote", "savePreferences", "testPreferences", "testConnections", "discover", "preview",
         "edit", "remove", "preset", "trust", "approve", "send", "pause", "stop", "returnBatch", "clear",
         "resumeMail", "layout", "handbook", "saveBook", "revealBook", "supervisorSkill", "historyPreview", "trimHistory"
     };
@@ -151,7 +151,9 @@ internal sealed partial class MainWindow : Form
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
-            web.AllowExternalDrop = false;
+            // Deliver dropped files to the page's image input. Navigations (including
+            // file URLs), downloads, permissions and native host objects stay blocked.
+            web.AllowExternalDrop = true;
             core.SetVirtualHostNameToFolderMapping(UiHost, Path.GetDirectoryName(html)!,
                 CoreWebView2HostResourceAccessKind.Deny);
             core.NavigationStarting += (_, e) => { if (e.Uri != UiUrl || e.IsRedirected) e.Cancel = true; };

@@ -34,3 +34,25 @@
 ### 复核和维护工具
 
 上游项目只用作设计和验证参考。[自动比较与人工复核入口](SelfGovernance.md) 和 [计量说明](Metering.md) 保留了原始依据和局限。可选开发技能包括 [OpenAI 的 GitHub 评审与 CI 工具](https://github.com/openai/skills/tree/main/skills/.curated)、[Superpowers 的故障定位和完成前验证](https://github.com/obra/superpowers/tree/main/skills) 以及 [TDD](https://github.com/mattpocock/skills/tree/main/skills/engineering/tdd)。桌面运行不依赖这些外部技能。分工指导随应用一起交付。
+
+## 新手体验评审 · 2026-12-29
+
+每次改动接入、授权、分工、连接恢复或结果呈现后，请 [novice_reviewer](../.codex/agents/novice_reviewer.toml) 独立走一遍首单。向评审提供目标、测试环境和限制，不提前告诉它按钮在哪里。先记录它根据界面走的路径，再看实现。演示仅用合成数据和模拟回执。
+
+### 给评审的任务
+
+第一次打开 The Hivemind。选一个空文件夹，让 Codex 当主管，安排 Claude Cage 和 Antigravity 一起核对一份清单，最后只由主管答复。确认每个人能看到什么，遇到问题时不要重复发送。再试一次需要逐级审批的改动。说明哪些步骤需要自己决定，哪些步骤可以自行恢复，如何判断工作已经完成。
+
+### 给复验人的对照
+
+| 场景 | 可观察的通过条件 | 离线复验入口 |
+|---|---|---|
+| 首次接入 | 选项初始为空。换主管后预览同步。能指出起草人和最终答复人。预览与实际组队一致。 | [来源选择](../Tests/Render/sources.js)、[80 种组合](../Tests/test_packed_web.py) |
+| 状态与恢复 | Code 已登录、Desktop 未唤醒可同时成立。能区分账号冲突、目录待确认、桌面可用但隔离受限。检查后不会扩大既有授权。 | [登录检查](../Tests/test_cage_connectivity.py)、[恢复边界](../Tests/test_connection_repair.py) |
+| 顶栏入口 | 就绪数量旁可直接修复。箭头只打开详情。展开后仍能看到主要操作，后台刷新保留阅读位置和焦点。只发一条检查请求，不附带草稿、图片或权限变更。 | [顶栏与说明](../Tests/Render/connection_entry.js) |
+| 项目设置 | 四人默认分工遇到助手隔离登录失败。明确选择后保留四人，助手上限从 8 调到 0。撤销恢复原值并复测。其他项目、成员、模型、草稿和历史不变。拒绝过期回执和覆盖后续修改。文件提案、多级审批和独立 Router 仍按引擎判断隔离要求。 | [界面与撤销](../Tests/Render/desktop_setup.js)、[引擎与并发](../Tests/test_desktop_setup.py)、[示例](Project-Setup.png) |
+| 首单分工 | 无项目默认、临时助手上限 8。各走一次先检查和直接派工。受阻后先修复再复测，仍可回到原分工，文字与图片保留。 | [首次派工](../Tests/Render/first_dispatch.js)、[受阻复测](../Tests/Render/connection_repair.js) |
+| 权限与撤销 | 桌面端的权限与记录保留在确认前可见。一次性调整可撤销，全局设置不变。写入、独立路由与多级审批不能用普通桌面对话绕过。 | [派工前检查](../Tests/test_connections.py)、[审批](../Tests/Render/approval.js) |
+| 进度与结果 | 能找到工作中的成员和受阻原因，区分已完成与部分完成，找到主管交付和追问入口。 | [动态状态](../Tests/Render/live.js)、[主对话](../Tests/Render/conversation.js)、[局部失败](../Tests/Render/cage_ready.js) |
+
+按 [五项量表](../Engine/Handbook/novice.md) 逐点记录证据、分数和最小改法。关键步骤阻断、无明确同意的权限扩大或证据不足都不能放行。复测使用相同任务和标准，注明复用了哪些证据。不得把模拟评审写成真人盲测、模型联调或实际任务交付。

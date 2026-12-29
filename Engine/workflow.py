@@ -2,6 +2,7 @@
 import asyncio
 import re
 from contextlib import AsyncExitStack
+from attachments import PLANNING_NOTE, require_recipient
 from common import ROLE, PROVIDER, check, clean, stamp, uid
 from automatic import Automatic, WORK_DUTIES, WRAP_DUTY, managed_prompt, prompt_limit, _participant, _prior
 from delegation import planning_rules, require_team, tool_hint, writable
@@ -11,7 +12,8 @@ from workload import Workload
 from budget import block
 from metering import TurnMeter
 from history import retire_run, retire_mail, bound_messages
-from governance import Batch, guard_activity, hierarchical, require_protection
+from governance import Batch, guard_activity, hierarchical, protected_assignment, require_protection
+from connection import check_protected
 
 DUTIES = {
     "king": ("只负责计划和分工。每个 Worker 用一行 [[assign:成员ID]] 说明具体任务、产物范围和验收方法。"
@@ -64,12 +66,13 @@ class Workflow(Automatic):
             return name
         return next((b["id"] for b in self.bees if b["name"].casefold() == name.casefold()), name)
 
-    async def submit(self, text, target, interrupt=False, *, delegate=None, flow=None):
+    async def submit(self, text, target, interrupt=False, *, delegate=None, flow=None, images=(), recipient=None):
         check(not self.stopping and not self.configuring, "请等待当前操作结束。")
         check(len(self.jobs) < 16, "并行消息已满，请稍后发送。")
+        await self.check_cage_login(target, delegate)
         if delegate is not None:
             check(target == "flow", "仅主对话可以启动自动派工。")
-            self._begin_auto(text, delegate)
+            await self._begin_auto(text, delegate, images=images, recipient=recipient)
             return
         if target == "flow":
             self.no_work()
@@ -81,6 +84,7 @@ class Workflow(Automatic):
                       "参与成员已变化，请重新确认本次流水线。")
             lead = next((b for b in rows.values() if b["role"] == "king"), None)
             check(lead, "请先设置启用的 Supervisor。")
+            require_recipient(lead, images, recipient)
             reason = self.policy_issue(lead)
             check(not reason, reason)
             if self.supervisor_only:
@@ -91,7 +95,7 @@ class Workflow(Automatic):
                 if self.supervisor_only and b["provider"] == "peer":
                     check(b["id"] in self.relay.receiving,
                           f'{b["name"]} 未在接收消息。请在原客户端开始接收，或在成员设置中取消参与。')
-            controlled = any(writable(b) for b in rows.values())
+            controlled = protected_assignment(rows, lead, fixed=True)
             if controlled:
                 require_protection(rows, lead)
             sessions = self.room_sessions(rows)
@@ -102,9 +106,13 @@ class Workflow(Automatic):
                 if flow.get("follow"):
                     previous = next((r for r in self.state["runs"] if r["id"] == flow["follow"]), None)
                     check(previous and previous.get("end"), "请重新选择要继续的任务。")
+            if controlled:
+                await check_protected(self, rows)
             self.briefs = self._read_briefs(rows)
             rid = uid()
             msg = self.message("user", "flow", text, run=rid, stage="goal")
+            if images:
+                msg["imageCount"] = len(images)
             participants = {i:_participant(b) for i,b in rows.items()}
             run = dict(id=rid, text=clean(text, 12000), start=stamp(), end=0, status="running",
                        stage="king", total=len(rows), done=0, summary="", tasks={}, participants=participants,
@@ -123,11 +131,13 @@ class Workflow(Automatic):
             del self.state["runs"][24:]
             for b in rows.values():
                 self.live(b["id"]).update(status="waiting", summary="等待上游", stream="", start=0, end=0)
-            self._start(self._pipeline(run, text + _prior(previous), rows), "flow")
+            self._start(self._pipeline(run, text + _prior(previous), rows, images=images), "flow")
             return
         check(not (self.pipeline and self.pipeline.get("protected")),
               "正在隔离制作或逐级审批，请等本轮结束后追问。草稿已保留。")
         b = self.member(target)
+        require_recipient(b, images, recipient)
+        check(not images or target not in self.live_tasks, "当前成员正在工作。请等本轮完成，图片仍在草稿中。")
         check(b["role"] != "router", "Router 仅在自动派工时分配任务，请从主对话开始。")
         if self.supervisor_only:
             check(b["role"] == "king" and b["enabled"] and b["provider"] != "peer",
@@ -149,7 +159,9 @@ class Workflow(Automatic):
                 return
             check(not meta or not info.get("phase"), "此成员不支持本轮追加，请等交付后再追问。草稿已保留。")
         msg = self.message("user", target, text)
-        self._start(self._direct(b, text, msg), "direct")
+        if images:
+            msg["imageCount"] = len(images)
+        self._start(self._direct(b, text, msg, images=images), "direct")
 
     def route(self, source, target, text, reply_to="", external=False, *, thread=None):
         thread = thread or {}
@@ -345,12 +357,12 @@ class Workflow(Automatic):
         )
         return common
 
-    async def _direct(self, b, text, msg):
+    async def _direct(self, b, text, msg, *, images=()):
         source, ident = msg["from"], b["id"]
         try:
             prompt = text if source == "user" else (
                 "请回应组内成员的问题。不要重复转发，避免循环。来自 " + msg["name"] + " 的消息：\n" + text)
-            final = await self._turn(b, prompt, "", direct=True, msg=msg)
+            final = await self._turn(b, prompt, "", direct=True, msg=msg, images=images)
             receipt = self.message(ident, source, final, replyTo=msg["id"])
             self.transfer("reply", ident, source)
             if source in self.state["peers"]:
@@ -423,7 +435,7 @@ class Workflow(Automatic):
         t.add_done_callback(lambda _: info.pop("returning", None))
 
     async def _turn(self, b, task, context, *, direct=False, msg=None, require_mail=False,
-                    upstream=(), assigned_by="", phase="", detail=None, packet=None):
+                    upstream=(), assigned_by="", phase="", detail=None, packet=None, images=()):
         ident = b["id"]
         if packet and phase not in ("approval", "helper", "helper_plan", "helper_check"):
             phase = "proposal" if writable(b) else "inspection"
@@ -499,6 +511,8 @@ class Workflow(Automatic):
                 self.live_tasks[ident] = asyncio.current_task()
                 if b["provider"] != "peer":
                     self.turn_meters[ident] = TurnMeter(b, info["turn"], info["start"], self.preferences.get("rates", ()))
+                    if b["provider"] == "cage":
+                        self.turn_meters[ident].account_epoch = self.cage_account_epoch
                 self.record("start", "收到消息" if direct else
                             (packet.label if packet else "开始 " + ROLE[b["role"]] + " 任务"), ident,
                             packet.label if packet else self.pipeline["text"] if phase=="plan" else task,
@@ -551,6 +565,7 @@ class Workflow(Automatic):
                         mode = "plan"
                     async with self.turn_adapter(b, mode) as a:
                         try:
+                            media = {"images":images} if images else {}
                             if b["provider"] == "codex" and not b["attached"] and hasattr(a, "run_hive"):
                                 if packet:
                                     params = (run["text"], packet.rules, packet.data)
@@ -558,10 +573,10 @@ class Workflow(Automatic):
                                     goal, rules = self._codex_turn(b, task, direct, msg, phase)
                                     params = (goal, rules, materials[0].removeprefix(goal + "\n\n"))
                                 await dispatch_call()
-                                final = await a.run_hive(*params)
+                                final = await a.run_hive(*params, **media)
                             else:
                                 await dispatch_call()
-                                final = await a.run(prompt)
+                                final = await a.run(prompt, **media)
                         except Exception:
                             # Teardown can yield while other members are waiting.
                             block(run)
@@ -598,9 +613,11 @@ class Workflow(Automatic):
         except Exception as err:
             block(run)
             reason = clean(err, 700) or "本轮未收到回复，请核对原客户端。"
+            if b["provider"] == "cage" and getattr(err, "login_required", False):
+                self.cage_unavailable(reason)
             if has_started:
                 info.update(status="error", summary=reason, end=stamp(), stream="")
-            self.record("error", reason, ident)
+            self.record("error", reason, ident, **({"run":run["id"]} if run else {}))
             raise
         finally:
             if not has_started:
@@ -621,7 +638,7 @@ class Workflow(Automatic):
                     self.balance.after_turn()
             self.changed()
 
-    async def _pipeline(self, run, text, rows):
+    async def _pipeline(self, run, text, rows, *, images=()):
         results = {}
         assignments = {}
         read_only = set()
@@ -641,7 +658,7 @@ class Workflow(Automatic):
         batch = None
 
         async def node(b, context, upstream):
-            nonlocal batch
+            nonlocal batch, images
             ident = b["id"]
             sub = children[ident]
             if sub:
@@ -658,6 +675,10 @@ class Workflow(Automatic):
                 if ident in read_only:
                     b = dict(b, write=False)
             run["tasks"][ident] = clean(task, 2000)
+            attached = ()
+            if ident == queen and images:
+                attached, images = images, ()
+                task += "\n" + PLANNING_NOTE
             phase = "work" if supervised and ident != queen else ""
             async with AsyncExitStack() as scope:
                 packet = None
@@ -673,7 +694,7 @@ class Workflow(Automatic):
                             return
                         packet = await batch.inspect(b, task)
                 answer = await self._turn(b, task, context, upstream=upstream, assigned_by=assigned_by,
-                                          phase=phase, packet=packet)
+                                          phase=phase, packet=packet, images=attached)
             results[ident] = answer
             if b["role"] == "king":
                 workers = [m for m in rows.values() if m["role"] == "worker"]

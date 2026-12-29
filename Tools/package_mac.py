@@ -22,13 +22,13 @@ SIGNATURE = "Contents/_CodeSignature/CodeResources"
 
 # Keep this list independent of the build's globs. A local helper dropped into
 # Engine must not become part of a public release merely because it ends in .py.
-MODULES = """approval_tree assistants automatic balance budget canvas change_set common delegation downloads fairness governance handbook history https_client main metering onboarding packages preferences
+MODULES = """approval_tree assistants attachments automatic balance budget canvas change_set common connection delegation downloads fairness governance handbook history https_client main metering onboarding packages preferences
              progress project relay roster sources studio supervisor updates usage winpaths workflow workload""".split()
-ADAPTERS = """__init__ cage cage_models cage_presence codex counter_samples dsh file_events gravity
+ADAPTERS = """__init__ cage cage_models cage_presence codex counter_samples desktop_link dsh file_events gravity
               gravity_binding gravity_events gravity_quota gravity_ready gravity_sidecar
               gravity_readonly gravity_usage gravity_windows local status_watch wincli winjob""".split()
 ENGINE = [*(f"{name}.py" for name in MODULES), *(f"adapters/{name}.py" for name in ADAPTERS),
-          *(f"Handbook/{name}.md" for name in ("Models", "king", "liaison", "review", "router", "worker")),
+          *(f"Handbook/{name}.md" for name in ("Models", "king", "liaison", "review", "router", "worker", "novice")),
           "Handbook/hivemind-supervisor/SKILL.md", "CagePlugin/plugin.json", "CagePlugin/server.py"]
 
 

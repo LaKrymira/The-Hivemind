@@ -8,6 +8,8 @@ import re
 from common import (PROVIDER, ROLE, Store, bee, check, checked, clean, human_name, next_name, preset,
                     stamp, uid, workspace)
 from progress import project_progress
+from connection import start as start_connection_test
+from attachments import validate_images
 from fairness import FairSlots
 from project import Changes, preview, allowed
 from relay import Relay
@@ -47,6 +49,8 @@ class Studio(Preferences, Workflow, Canvas):
         self.reset_canvas()
         self.runtime = {}
         self.providers = {}
+        self.connection_test = self.connection_job = None
+        self.provider_reads = {}
         self.balance = AccountBalance(lambda: self.changed(False), balance_reader)
         self.updates = ReleaseUpdates(self.store.directory, self._update_changed, update_reader)
         self._update_active = False
@@ -92,6 +96,8 @@ class Studio(Preferences, Workflow, Canvas):
         self.checked = {}
         self.cage_meter = None
         self.cage_attempt = 0
+        self.cage_account_epoch = 0
+        self.cage_probe_pending = False
 
     def _update_changed(self, update):
         # No transcript, project refresh or model discovery for a version change.
@@ -194,8 +200,10 @@ class Studio(Preferences, Workflow, Canvas):
             if b["provider"] in ("codex", "cage", *EXTRA) and not b["attached"]:
                 row["temporaryLead"] = not self.room_sessions({b["id"]:b}, b)["primary"]
             if b["provider"] == "peer":
+                peer = self.state["peers"].get(b["id"], {})
+                row["desktopAuto"] = peer.get("desktopAuto") is True
                 row["listening"] = b["id"] in self.relay.receiving
-                row["unread"] = sum(not m["read"] for m in self.state["peers"].get(b["id"], {}).get("queue", []))
+                row["unread"] = sum(not m["read"] for m in peer.get("queue", []))
             bees.append(row)
         # Account money is native UI state only. It never enters the persisted
         # project, provider settings, member prompts or peer messages.
@@ -783,6 +791,11 @@ class Studio(Preferences, Workflow, Canvas):
                 updated |= merge(b, e, info.get("turn", "passive"))
             rows = limits(e.get("limits"))
             current = self.providers.get(b["provider"], {})
+            if b["provider"] == "cage" and (current.get("authIssue") or
+                    getattr(meter, "account_epoch", self.cage_account_epoch) != self.cage_account_epoch):
+                # The turn still incurred its own cost. Its old subscription
+                # window cannot be attributed to a newly logged-in account.
+                rows = []
             if rows and not (b["provider"] == "gravity" and current.get("quotaAt")
                              and current.get("limitUntil", 0) > stamp() and limits(current.get("limits"))):
                 at = stamp()
@@ -988,10 +1001,61 @@ class Studio(Preferences, Workflow, Canvas):
                     or state not in ("awake", "asleep", "unknown")):
                 return
             self.desktop = state
+            if state == "asleep":
+                self.relay.desktop_sleep()
             self.changed(False)
             if self.root and not self.switching:
                 self.refresh_status("cage", wake=True)
         self.desktop_watch = create(push)
+        if hasattr(self.desktop_watch, "on_account_change"):
+            self.desktop_watch.on_account_change = lambda: self.refresh_status("cage", wake=True)
+
+    def cage_unavailable(self, reason):
+        """Invalidate this Code account's sessions and quota, not Desktop or any saved binding."""
+        data = self.providers.setdefault("cage", {})
+        if not data.get("authIssue"):
+            self.cage_account_epoch += 1
+        self.cage_attempt = 0
+        data.update(available=False, authIssue=reason, detail=reason, sessions=[],
+                    codeLogin="unknown",codeStatus="signed_out" if "未登录" in reason else "unknown",
+                    actions=[a for a in data.get("actions", ()) if a.get("id")!="refresh_limits"])
+        for key in ("limits", "limitAt", "limitUntil", "fromCall", "quotaSource", "quotaDetail"):
+            data.pop(key, None)
+        self.state["reports"].pop("cage", None)
+        self.changed()
+
+    async def check_cage_login(self, target, delegate):
+        """Recheck a selected Code account before accepting a draft or paying for a plan."""
+        if not self.source_enabled("cage"):
+            return
+        members = delegate.get("members", []) if isinstance(delegate, dict) else None
+        if not any(b["provider"]=="cage" and (b["id"]==target or target=="flow" and b["enabled"] and
+                   (isinstance(members,list) and b["id"] in members or members is None and b["role"]!="router"))
+                   for b in self.bees):
+            return
+        probe = getattr(self.module("cage"), "account_issue", None)
+        if probe is None:
+            return
+        root, generation = self.root, self.generation
+        issue = await probe()
+        check(self.generation == generation and self.root == root and not self.switching and not self.closed,
+              "工作间已变更，请核对收件人。")
+        if issue:
+            previous = self.providers.get("cage", {})
+            if ((previous.get("codeLogin") == "signed_in" or previous.get("codeStatus")=="conflict")
+                    and previous.get("authIssue")
+                    and getattr(self.module("cage"), "test_connection", None)):
+                # A cached roster alone cannot resolve a disagreement with
+                # the actual Code profile. Preserve the block until rechecked.
+                await self.discover("cage", automatic=True, diagnostic=True)
+            else:
+                self.cage_unavailable(issue)
+        elif issue == "" and (self.providers.get("cage", {}).get("authIssue")
+                              or self.providers.get("cage", {}).get("mounted") is False):
+            # An explicit send may recheck access after the user handled a
+            # macOS prompt. A focus or wake event must never queue another chdir.
+            await self.discover("cage", automatic=True,
+                                diagnostic=bool(self.providers["cage"].get("mountPending")))
 
     def refresh_cage_quota(self):
         if not self.source_enabled("cage"):
@@ -1011,6 +1075,7 @@ class Studio(Preferences, Workflow, Canvas):
         if not read:
             return
         self.cage_attempt = now
+        account_epoch = self.cage_account_epoch
         gen = self.generation
         data["quotaLoading"] = True
         self.changed(False)
@@ -1026,6 +1091,9 @@ class Studio(Preferences, Workflow, Canvas):
                 return
             current = self.providers.get("cage", {})
             current.pop("quotaLoading", None)
+            if current.get("authIssue") or self.cage_account_epoch != account_epoch:
+                self.changed(False)
+                return
             if rows and stamp()-900_000 < observed <= stamp()+5000:
                 if current.get("limitAt", 0) <= observed:
                     report = dict(limits=rows,limitAt=observed,limitUntil=observed+900_000,
@@ -1050,16 +1118,22 @@ class Studio(Preferences, Workflow, Canvas):
             if name not in DESKTOP or not self.source_enabled(name):
                 continue
             current = self.providers.get(name) or {}
-            if (name == "peer" or current.get("loading") or current.get("refreshing")
-                    or current.get("quotaLoading") or self.configuring):
+            account_wake = name == "cage" and wake
+            if account_wake and (current.get("loading") or current.get("refreshing")):
+                self.cage_probe_pending = True
                 continue
-            if self.jobs and current.get("available"):
+            if (name == "peer" or current.get("loading") or current.get("refreshing")
+                    or current.get("quotaLoading") and not account_wake or self.configuring):
+                continue
+            if self.jobs and current.get("available") and not account_wake:
                 # The live turn already owns a stream of usage / status events.
                 # Never replace its session list halfway through a handoff.
                 continue
             elapsed = now - self.checked.get(name, 0)
             recent = current.get("limitUntil", 0) > now and limits(current.get("limits"))
-            if not wake and 0 <= elapsed < (10_000 if completed else 30_000):
+            debounce = 2_000 if name=="cage" and current.get("authIssue") and not completed else (
+                10_000 if completed else 30_000)
+            if not wake and 0 <= elapsed < debounce:
                 continue
             if (self.low_power and not wake and not completed and current.get("available")
                     and recent and 0 <= elapsed < 300_000):
@@ -1076,7 +1150,8 @@ class Studio(Preferences, Workflow, Canvas):
                 else:
                     self.launch(self.discover(name, automatic=True))
 
-    async def discover(self, provider=None, *, connection_gen=None, automatic=False):
+    async def discover(self, provider=None, *, connection_gen=None, automatic=False, diagnostic=False,
+                       desktop_connect=False):
         if (not self.root or self.closed or self.switching
                 or connection_gen is not None and connection_gen != self.generation):
             return
@@ -1087,11 +1162,11 @@ class Studio(Preferences, Workflow, Canvas):
             self.sync_extras()
             self.changed(False)
             return
-        if not WINDOWS and provider in (None, "cage") and not automatic:
+        if not WINDOWS and provider in (None, "cage") and not automatic and not diagnostic:
             self.desktop_status()
-        if provider in (None, "gravity") and connection_gen is None:
+        if provider in (None, "gravity") and connection_gen is None and not diagnostic:
             self.refresh_quota(automatic=automatic)
-        async def one(name):
+        async def read(name):
             if gen != self.generation or not self.source_enabled(name):
                 return
             epoch = self.provider_epoch[name]
@@ -1103,32 +1178,102 @@ class Studio(Preferences, Workflow, Canvas):
             began = stamp()
             self.checked[name] = began
             background = automatic and bool(previous.get("available"))
+            defer_mount = name=="cage" and automatic and not diagnostic and previous.get("mountPending")
+            def may_switch():
+                return (name == "cage" and not WINDOWS and desktop_connect and not diagnostic
+                        and not automatic and not self.private_mode and self.source_enabled("cage")
+                        and not self.state.get("desktopLinkRevoked")
+                        and self.preferences.get("cageDesktopAuto") is True and self.relay.server is not None
+                        and self.generation == gen and self.root == root and self.provider_epoch[name] == epoch
+                        and not (self.closed or self.switching or self.configuring or self.jobs or self.stopping))
+            tried_switch = False
             self.providers[name] = previous | dict(loading=not background, refreshing=background)
             self.changed(False)
             while True:
+                if name == "cage":
+                    self.cage_probe_pending = False
+                    account_epoch = self.cage_account_epoch
                 if name == "gravity":
                     self._stop_gravity_watch()
                 try:
                     module = self.module(name)
                     quick = automatic and name == "cage" and getattr(module, "check_connection", None)
-                    if quick:
-                        probe = quick(root)
-                    elif name == "gravity" and (watch := getattr(module, "watch_connection", None)):
+                    # A host roster alone cannot prove recovery of a failed
+                    # guest account or mount check. Repeat the deeper read.
+                    guest_failed = name=="cage" and (previous.get("codeLogin") in ("signed_out", "unknown")
+                                                    or bool(previous.get("authIssue")) or previous.get("mounted") is False)
+                    manual = (diagnostic or guest_failed or may_switch()) and getattr(module, "test_connection", None)
+                    probe = manual or quick or module.discover
+                    options = {"defer_mount": True} if manual and defer_mount else {}
+                    if not manual and not quick and name == "gravity" and (watch := getattr(module, "watch_connection", None)):
                         self.gravity_watch = watch(root, lambda: self.launch(
                             self.discover("gravity", connection_gen=gen)))
-                        probe = module.discover(root, watch=self.gravity_watch)
+                        options["watch"] = self.gravity_watch
+                    readonly = diagnostic and name == "gravity" and not WINDOWS and getattr(module, "probe_readonly", None)
+                    if readonly:
+                        # Start each adapter inside its task. A superseding test can
+                        # cancel gather before either child has had a chance to run.
+                        async def timed(method, seconds, **kwargs):
+                            async with asyncio.timeout(seconds):
+                                return await method(root, **kwargs)
+                        result, cli = await asyncio.gather(timed(probe, 22, **options),
+                                                          timed(readonly, 32), return_exceptions=True)
+                        if isinstance(result, BaseException):
+                            result = dict(available=False, detail="Antigravity 桌面连接未响应。", sessions=[], actions=[], models=[])
+                        if isinstance(cli, BaseException):
+                            cli = dict(available=False, detail="受控 CLI 检查未完成，请核对 agy 登录状态。")
+                        result["readonly"] = cli | dict(at=stamp())
                     else:
-                        probe = module.discover(root)
-                    result = await asyncio.wait_for(probe, 22)
+                        result = await asyncio.wait_for(probe(root, **options), 32 if manual else 22)
+                    # Only a workspace open or explicit settings save may change
+                    # Cage's active project. Focus and test buttons never do so.
+                    if (not tried_switch and may_switch() and result.get("bridgeVerified")
+                            and result.get("desktopAccount") == "ready" and result.get("shared")
+                            and not result.get("mountPending") and result.get("mounted") is not False
+                            and result.get("desktopProject", {}).get("state") == "switch"):
+                        switch = next((a["id"] for a in result.get("actions", ())
+                                       if a.get("id","").startswith("desktop_project_")), None)
+                        if switch and hasattr(module,"activate_desktop"):
+                            tried_switch = True
+                            try:
+                                await module.activate_desktop(root, switch, current=may_switch)
+                            except (OSError, RuntimeError, ValueError):
+                                # A switched or busy host must never trigger a
+                                # second mutation. Read the effective grant once.
+                                pass
+                            if may_switch():
+                                if manual:
+                                    result = await asyncio.wait_for(manual(root), 32)
+                                else:
+                                    result = await asyncio.wait_for(module.check_connection(root), 22)
                     if quick and result.get("available") and previous.get("models"):
                         result.update({k:previous[k] for k in ("models","modelNote") if k in previous})
                 except Exception as e:
-                    result = dict(available=False, detail=clean(e, 240) or "连接超时，请检查本机客户端。", sessions=[], actions=[], models=[])
+                    reason = "" if diagnostic else clean(e, 240)
+                    result = dict(available=False, detail=reason or "连接检查未完成，请检查本机客户端。", sessions=[], actions=[], models=[])
                 if (gen != self.generation or root != self.root or self.switching or self.closed
                         or self.provider_epoch[name] != epoch):
                     return
+                if name == "cage":
+                    if self.cage_probe_pending:
+                        if result.get("mountPending"):
+                            defer_mount = True
+                        continue  # Coalesce a burst of account changes into one fresh read.
+                    if account_epoch != self.cage_account_epoch:
+                        self.providers[name].update(loading=False, refreshing=False)
+                        self.changed(False)
+                        return
+                    if result.get("cageDesktop") in ("awake","asleep","unknown"):
+                        self.desktop = result["cageDesktop"]
+                        if self.desktop == "asleep":
+                            self.relay.desktop_sleep()
+                    if ("codeLogin" not in result and not result.get("available")
+                            and previous.get("codeLogin") in ("signed_out","unknown")):
+                        result["codeLogin"] = "unknown"
                 if background and (self.jobs or self.configuring) and connection_gen is None:
                     self.providers[name].pop("refreshing", None)
+                    if name == "cage" and result.get("authIssue"):
+                        self.cage_unavailable(result["authIssue"])
                     self.changed(False)
                     return
                 # A socket transition during a ping or index read invalidates that result.
@@ -1139,6 +1284,15 @@ class Studio(Preferences, Workflow, Canvas):
                 result.update(limits=limits(result["limits"]), limitAt=observed, limitUntil=observed+900_000)
             # A session's account may differ from the desktop's default. Keep
             # its explicitly timestamped report when discovery has no live data.
+            if name == "cage" and result.get("authIssue"):
+                if not previous.get("authIssue"):
+                    self.cage_account_epoch += 1
+                self.cage_attempt = 0
+                self.state["reports"].pop(name, None)
+                self.changed()
+            if result.get("clearAccount"):
+                self.state["reports"].pop(name, None)
+                self.changed()
             fresh = self.state["reports"].get(name)
             if (fresh and fresh["limitUntil"] > stamp() and limits(fresh.get("limits"))
                     and (fresh["limitAt"] >= began or name == "cage" and fresh["limitAt"] >= result.get("limitAt",0)
@@ -1146,18 +1300,22 @@ class Studio(Preferences, Workflow, Canvas):
                 result.update(fresh)
             if name == "gravity":
                 live = self.providers.get(name, {})
+                if not diagnostic and live.get("readonly"):
+                    result["readonly"] = live["readonly"]
                 result.update({k:live[k] for k in ("quotaLoading","quotaDetail","quotaSource")
                                if live.get(k)})
             old = self.providers.get(name, {})
-            if (not result.get("limits") and old.get("limitUntil", 0) > stamp()
+            if (not result.get("authIssue") and not result.get("clearAccount") and not result.get("limits") and old.get("limitUntil", 0) > stamp()
                     and limits(old.get("limits"))):
                 result.update({k:old[k] for k in ("limits","limitAt","limitUntil","fromCall","quotaAt","quotaSource")
                                if k in old})
+            if name == "cage" and not WINDOWS:
+                result["desktopLink"] = self.relay.prepare_desktop(result)
             self.providers[name] = result | dict(loading=False)
             if name == "cage":
                 if self.cage_meter and not self.cage_meter.done():
                     self.providers[name]["quotaLoading"] = True
-                else:
+                elif not diagnostic:
                     self.refresh_cage_quota()
             if name in ("codex","gravity"):
                 visible = {s["id"] for s in result.get("sessions", ())}
@@ -1169,8 +1327,37 @@ class Studio(Preferences, Workflow, Canvas):
                             self.untrack(b["id"])
                             self.live(b["id"])["remoteStatus"] = "unknown"
             self.changed(False)
+            return result
+        async def one(name):
+            # Join any ongoing discovery before a user-requested deep check.
+            # WebKit stays responsive and no client is probed twice in parallel.
+            if not self.source_enabled(name):
+                return
+            key = (gen,name,self.provider_epoch[name])
+            active = self.provider_reads.get(key)
+            if active and (diagnostic or name=="cage" and desktop_connect):
+                await active.wait()
+                if gen != self.generation or self.provider_epoch[name] != key[-1]:
+                    return
+            if key in self.provider_reads:
+                if connection_gen is not None:
+                    self.gravity_pending = True
+                return
+            event = self.provider_reads[key] = asyncio.Event()
+            try:
+                return await read(name)
+            finally:
+                if self.provider_reads.get(key) is event:
+                    self.provider_reads.pop(key)
+                event.set()
+                if diagnostic and self.generation==gen and self.provider_epoch[name]==key[-1]:
+                    current = self.providers.get(name,{})
+                    if current.get("loading"):
+                        current["loading"] = current["refreshing"] = False
+                        self.changed(False)
         if provider:
             check(provider in PROVIDER and provider != "peer", "来源无效。")
+            return await one(provider)
         await asyncio.gather(*(one(p) for p in ([provider] if provider else ("codex", "cage", "gravity"))))
 
     async def configure(self, name, action):
@@ -1197,9 +1384,24 @@ class Studio(Preferences, Workflow, Canvas):
             await self.discover(name)
 
     async def refresh_cage(self):
-        if (not self.source_enabled("cage") or not self.providers.get("cage", {}).get("available")
-                or not any(b["provider"] == "cage" or b.get("client") == "cage" for b in self.bees)):
+        info = self.providers.get("cage", {})
+        if (self.closed or self.switching or not self.root or not self.source_enabled("cage")
+                or info.get("shared") is False or info.get("mounted") is False or info.get("mountPending")):
             return
+        # Code availability controls inference. An enabled Desktop peer can
+        # independently use this project's existing share for cache refresh.
+        if not (info.get("available") and any(b["provider"] == "cage" for b in self.bees)):
+            if self.private_mode or info.get("shared") is not True or info.get("bridge") != "loaded":
+                return
+            def paired_desktop(b):
+                pair = self.state["peers"].get(b["id"])
+                return (b["provider"] == "peer" and b.get("client") == "cage" and b.get("enabled") is True
+                        and isinstance(pair, dict) and pair.get("client") == "cage"
+                        and (not pair.get("desktopAuto") or self.relay.peer_active(b["id"]))
+                        and isinstance(pair.get("hash"), str) and re.fullmatch(r"[0-9a-f]{64}", pair["hash"]))
+
+            if not any(paired_desktop(b) for b in self.bees):
+                return
         try:
             await self.module("cage").refresh(self.root)
             alert = ""
@@ -1239,7 +1441,7 @@ class Studio(Preferences, Workflow, Canvas):
             if not self.fs_ok:
                 self.send(dict(type="watch", path=root))
             self.changes.on_batch([], force=True, announce=False)
-            self.launch(self.discover())
+            self.launch(self.discover(desktop_connect=True))
             self.flush()
             return
         data = self.store.load(root)
@@ -1285,7 +1487,7 @@ class Studio(Preferences, Workflow, Canvas):
             self.send(dict(type="watch", path=root))
             self.flush()
             self.changes.on_batch([], force=True, announce=False)
-            self.launch(self.discover())
+            self.launch(self.discover(desktop_connect=True))
         finally:
             self.switching = False
 
@@ -1324,7 +1526,7 @@ class Studio(Preferences, Workflow, Canvas):
             return
         if action == "setSources":
             initial = self.needs_setup
-            await self.set_sources(params.get("sources"))
+            await self.set_sources(params.get("sources"), cage_auto=params.get("cageDesktopAuto"))
             if initial and not self.needs_setup:
                 self.updates.set_foreground(self._update_active)
             return
@@ -1406,6 +1608,8 @@ class Studio(Preferences, Workflow, Canvas):
             if params.get("wake"):
                 self.changes.on_batch([], force=True, announce=False)
             self.refresh_status(wake=bool(params.get("wake")))
+        elif action == "testConnections":
+            start_connection_test(self, params)
         elif action == "discover":
             self.launch(self.discover(params.get("provider")))
         elif action == "configure":
@@ -1441,6 +1645,11 @@ class Studio(Preferences, Workflow, Canvas):
             ident = await self.edit(params["bee"])
             if location is not None:
                 self.state["positions"][ident] = location
+            # Publishing an edit first closes the gap in which an old card
+            # addressed the new provider. A new node has no prior recipient:
+            # let saved set the canvas focus before its first snapshot.
+            if params["bee"].get("id"):
+                self.flush()
             self.send(dict(type="saved", id=ident))
         elif action == "remove":
             await self.remove(params["id"])
@@ -1486,8 +1695,11 @@ class Studio(Preferences, Workflow, Canvas):
         elif action == "resumeMail":
             self.resume_mail(params["id"])
         elif action == "send":
+            self.check_project_dispatch(params)
+            images = validate_images(params.get("images", []))
             await self.submit(checked(params["text"]), params["target"], bool(params.get("interrupt")),
-                              delegate=params.get("delegate"), flow=params.get("flow"))
+                              delegate=params.get("delegate"), flow=params.get("flow"), images=images,
+                              recipient=params.get("imageRecipient"))
             self.send(dict(type="submitted", token=params.get("token")))
         elif action == "pause":
             check(self.pipeline and not self.stopping, "没有运行中的流水线。")

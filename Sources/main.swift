@@ -1,11 +1,17 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 private final class WorkspaceView: WKWebView {
     var onFolder: ((String) -> Void)?
-    func folder(_ sender: NSDraggingInfo) -> String? {
+    private func folder(_ sender: NSDraggingInfo) -> String? {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly:true]) as? [URL]
+        return Self.folder(from:urls)
+    }
+    // Only a single directory belongs to the workspace opener. Leave file
+    // drops (including a sequence of image drops) to WebKit's DataTransfer.
+    static func folder(from urls: [URL]?) -> String? {
         guard let url = urls?.first, urls?.count == 1, url.isFileURL,
               (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
         return url.resolvingSymlinksInPath().path
@@ -15,6 +21,9 @@ private final class WorkspaceView: WKWebView {
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         folder(sender) != nil ? .copy : super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        folder(sender) != nil || super.prepareForDragOperation(sender)
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         if let path = folder(sender) {
@@ -26,7 +35,7 @@ private final class WorkspaceView: WKWebView {
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let resources = Bundle.main.resourceURL!
     private lazy var index = resources.appendingPathComponent("Web/index.html")
     private var window: NSWindow!
@@ -85,9 +94,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         configuration.userContentController.add(self, name: "swarm")
         webView = WorkspaceView(frame: .zero, configuration:configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
-        webView.registerForDraggedTypes([.fileURL])
+        if !webView.registeredDraggedTypes.contains(.fileURL) {
+            webView.registerForDraggedTypes(webView.registeredDraggedTypes + [.fileURL])
+        }
         webView.onFolder = { [weak self] path in self?.open(path) }
         let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:920)
@@ -242,6 +254,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         webView.loadHTMLString(html, baseURL: nil)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadPage() }
+    // On macOS a file input is cancelled unless its UI delegate presents a panel.
+    // Only WebKit receives the URLs chosen here. The message bridge never opens image paths.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        guard webView === self.webView, frame.isMainFrame, pageReady, !terminating,
+              !parameters.allowsDirectories, window.attachedSheet == nil else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = [.png, .jpeg, .webP]
+        panel.beginSheetModal(for: window) { result in
+            completionHandler(result == .OK ? panel.urls : nil)
+        }
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         let local = action.targetFrame?.isMainFrame == true &&
@@ -451,7 +482,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
             }
         case "provideCredential":
             if let provider = body["provider"] as? String { credentialSheet(provider) }
-        case "setSources","promote","savePreferences","testPreferences","discover","configure","preview","edit","remove","observe","preset","trust","approve","send","pause","stop","returnBatch","clear","resumeMail","layout","handbook","saveBook","revealBook","supervisorSkill","historyPreview","trimHistory":
+        case "setSources","promote","savePreferences","testPreferences","testConnections","discover","configure","preview","edit","remove","observe","preset","trust","approve","send","pause","stop","returnBatch","clear","resumeMail","layout","handbook","saveBook","revealBook","supervisorSkill","historyPreview","trimHistory":
             bridge.post(body)
         default: break
         }

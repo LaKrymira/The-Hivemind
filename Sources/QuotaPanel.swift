@@ -89,6 +89,7 @@ struct QuotaReport: Equatable {
         var limits: [Limit]
         var stale = false
         var balance: Balance?
+        var accountStatus: String?
 
         var previousBalance: Bool { stale || balance?.status != .ready }
         var lowBalance: Bool { !previousBalance && balance?.available == false }
@@ -131,6 +132,14 @@ struct QuotaReport: Equatable {
         for (id, title) in [("codex","Codex"),("gravity","Antigravity"),("cage","Claude Cage"),
                             ("dsh","DeepSeek Harness"),("local","本地模型")] where enabled.contains(id) {
             let p = providers[id] ?? [:]
+            if id == "cage", let issue = p["authIssue"] as? String, !issue.isEmpty {
+                let state = p["codeStatus"] as? String ?? p["codeLogin"] as? String
+                let signedOut = state.map { $0 == "signed_out" } ?? issue.contains("未登录")
+                let label = signedOut ? "Code 未登录" : state == "conflict" ? "Code 待核对" : "账号待确认"
+                sources.append(Source(id:id, title:title, online:false, loading:false, sampled:nil, expires:nil,
+                    detail:issue, limits:[], accountStatus:label))
+                continue
+            }
             if id == "dsh" {
                 let data = p["balance"] as? [String:Any] ?? [:]
                 let balance = Balance(data)

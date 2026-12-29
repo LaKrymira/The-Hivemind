@@ -8,6 +8,7 @@ namespace Hivemind;
 
 internal sealed class EngineBridge : IAsyncDisposable
 {
+    private const int MaxStdinLineBytes = 2_000_000;
     private const int MaxStdoutLineBytes = 16_000_000;
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -117,24 +118,31 @@ internal sealed class EngineBridge : IAsyncDisposable
         }
     }
 
+    // Called only after the top-level page, JSON object and command allowlist
+    // have been checked. Preserve WebView2's JSON so base64 and Unicode do not
+    // grow through a second escaping pass. Stdin accepts exactly one line.
+    internal bool TrySendWebCommand(string json)
+    {
+        if (json.Contains('\n') || json.Contains('\r')) return false;
+        int bytes = Utf8NoBom.GetByteCount(json);
+        if (bytes >= MaxStdinLineBytes) return false;
+        byte[] line = new byte[bytes + 1];
+        Utf8NoBom.GetBytes(json.AsSpan(), line.AsSpan());
+        return EnqueueLine(line);
+    }
+
+    private bool EnqueueLine(byte[] line)
+    {
+        line[^1] = (byte)'\n';
+        lock (_gate)
+        {
+            return _started && Volatile.Read(ref _disposing) == 0 && _writeChannel?.Writer.TryWrite(line) == true;
+        }
+    }
+
     public void Send(object command)
     {
         if (command is null || Volatile.Read(ref _disposing) != 0)
-        {
-            return;
-        }
-
-        Channel<byte[]>? channel;
-        lock (_gate)
-        {
-            if (!_started || Volatile.Read(ref _disposing) != 0)
-            {
-                return;
-            }
-            channel = _writeChannel;
-        }
-
-        if (channel is null)
         {
             return;
         }
@@ -143,9 +151,9 @@ internal sealed class EngineBridge : IAsyncDisposable
         try
         {
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(command, command.GetType(), JsonOptions);
+            if (payload.Length >= MaxStdinLineBytes) throw new JsonException();
             line = new byte[payload.Length + 1];
             Buffer.BlockCopy(payload, 0, line, 0, payload.Length);
-            line[payload.Length] = (byte)'\n';
         }
         catch (Exception)
         {
@@ -153,7 +161,7 @@ internal sealed class EngineBridge : IAsyncDisposable
             return;
         }
 
-        channel.Writer.TryWrite(line);
+        EnqueueLine(line);
     }
 
     public async ValueTask DisposeAsync()
@@ -201,15 +209,6 @@ internal sealed class EngineBridge : IAsyncDisposable
 
         if (process is not null)
         {
-            try
-            {
-                process.StandardInput.Close();
-            }
-            catch
-            {
-                // Stdin may already be closed.
-            }
-
             bool exited = false;
             try
             {
@@ -260,6 +259,10 @@ internal sealed class EngineBridge : IAsyncDisposable
             // Ignore cancellation errors.
         }
 
+        if (writeTask is { IsCompleted: false })
+        {
+            await WaitBoundedAsync(writeTask, TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
         if (readTask is not null)
         {
             await WaitBoundedAsync(readTask, TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
@@ -294,6 +297,13 @@ internal sealed class EngineBridge : IAsyncDisposable
             {
                 _onError("写入引擎通道失败。");
             }
+        }
+        finally
+        {
+            // Only the writer closes stdin. A large write may still be blocked
+            // when the shutdown timeout expires and the process has to be killed.
+            try { process.StandardInput.Close(); }
+            catch { /* Already exited. */ }
         }
     }
 

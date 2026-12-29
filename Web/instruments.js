@@ -102,7 +102,7 @@ function limitLine(l,full=false){
 function quotaInstrument(p){
  const info=S.providers[p]||{},rows=validLimits(info),groups=limitGroup(rows);
  const busy=info.loading||info.refreshing||info.quotaLoading;
- const empty=busy?'更新中':info.limits?.length?'已过期':'未上报';
+ const empty=busy?'更新中':info.authIssue?connectionLabel(info):info.limits?.length?'已过期':'未上报';
  const lowest=lowLimit(rows);
  const capacity=p==='gravity'?2:1;
  const overflow=groups.length>capacity||groups.some(g=>g.members.length>2);

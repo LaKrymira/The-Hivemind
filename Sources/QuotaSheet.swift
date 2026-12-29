@@ -247,6 +247,7 @@ private final class QuotaLine: NSView {
             title.toolTip = s.detail
         }
         else if noRoot { time.stringValue = "未选项目" }
+        else if let status = s.accountStatus { time.stringValue = status; time.textColor = .lowQuota }
         else if s.loading { time.stringValue = "检查中" }
         else if !s.online { time.stringValue = s.limits.isEmpty ? "离线" : "离线快照 · " + stamp }
         else if s.stale { time.stringValue = "记录已过期" }

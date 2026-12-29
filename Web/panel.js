@@ -30,8 +30,8 @@ function patchChat(id,rows){
 }
 // Keep the same line in view when earlier messages age out or change height.
 // Rows are ordered vertically. Read only log(n) bounds and only while reading.
-function readingAnchor(box){
- const rows=$('chatHistory').children,y=box.getBoundingClientRect().top;
+function readingAnchor(box,host=$('chatHistory')){
+ const rows=host.children,y=box.getBoundingClientRect().top;
  let start=0,end=rows.length;
  while(start<end){
   const mid=(start+end)>>1;
@@ -141,11 +141,27 @@ function updateStream(packet){
  if(scroll)box.scrollTop=box.scrollHeight;
 }
 function sendState(){
+ imageInput.sync();
  const pending=ui.progress||S.stopping||S.configuring;
- const direct=onWindows()&&ui.target!=='flow'&&find(ui.target);
- const blocked=direct?.sourceDisabled?'来源未接入':direct?.provider==='gravity'&&privateRoom()?'不支持临时协作':'';
- $('send').disabled=!!pending||!!blocked||!S.root||!$('prompt').value.trim()||(S.busy&&ui.target==='flow');
- if(onWindows())$('send').title=blocked||'发送 · Ctrl+Enter';
+ const direct=ui.target!=='flow'&&find(ui.target),images=imageInput.has();
+ const saved=images&&!direct&&directProjectPlan(isAuto()?'auto':'full',isAuto()?currentLead():supervisor());
+ const planner=saved&&(saved.members.map(find).find(b=>b?.role==='router')||find(saved.leader));
+ const account=direct?.provider==='cage'&&S.providers.cage?.authIssue;
+ const unsupported=images&&ui.target!=='flow'&&!imageCapable(direct);
+ const blocked=direct?.sourceDisabled?'来源未接入':direct?.provider==='gravity'&&privateRoom()?'不支持临时协作':
+  account?connectionLabel(S.providers.cage):imageInput.busy()?'正在处理图片':
+  unsupported?'暂不支持图片':images&&direct?.status==='running'?'请等本轮完成':'';
+ const scope=!images?'':imageInput.busy()?'正在处理图片…':unsupported?
+  (onWindows()?'请选用工作台管理的 Codex，或移除图片。':'请选用工作台管理的 Codex 或 Claude Cage，或移除图片。'):
+  direct?'图片仅发给 '+direct.name+(direct.status==='running'?' · 等待本轮完成':''):
+  planner?dispatchImageScope(planner).message:
+  isAuto()?'图片只发给本轮规划者，确认时可查看收件人。':'图片只发给 Supervisor，组员接收文字说明。';
+ if($('imageScope').textContent!==scope)$('imageScope').textContent=scope;
+ $('send').disabled=!!pending||!!blocked||!S.root||(!images&&!$('prompt').value.trim())||(S.busy&&ui.target==='flow');
+ $('testLinks').disabled=!!pending||!S.root||!!S.busy;
+ repairButtonState();
+ $('kbd').classList.toggle('composeIssue',!!blocked);
+ $('send').title=account||blocked||(onWindows()?'发送 · Ctrl+Enter':'发送 · ⌘ ↵');
  dom('send',ico('arrow',17)+(isAuto()?'派工':ui.target==='flow'?'启动':'发送'));
  $('kbd').textContent=blocked||(S.busy&&ui.target==='flow'?(supervised()?'主管协调中':'可单独追加消息'):onWindows()?'Ctrl+Enter 发送':'⌘ ↵ 发送');
 }
@@ -191,25 +207,34 @@ function balancePanel(preferences=false){
    ${b.detail?`<div class="balanceDetail">${h(b.detail)}</div>`:''}
   </div></div>`;
 }
+function cageRepairButton(){
+ if(!S.root||onWindows()||!providerKeys().includes('cage'))return '';
+ return btn('repairLinks','一键检查并修复','cage','textBtn',
+  '一键检查并修复已接入的来源，先看 Claude Cage。不发任务，不更改权限。',S.busy||S.stopping||S.configuring);
+}
 function quota(p){
  if(p==='dsh')return `<section class="quota" data-engine="dsh">${balancePanel()}</section>`;
  const info=S.providers[p]||{}, limits=validLimits(info), loading=info.loading||info.refreshing||info.quotaLoading;
  const expired=info.limits?.length&&!limits.length;
+ const desk=p==='cage'&&!onWindows()&&S.root?desktopState():null;
  const source=info.quotaAt?'Antigravity CLI':info.fromCall?'会话上报':p==='cage'?'Cage 默认账号':'连接检查';
  const message=p==='local'?'本地推理没有订阅额度，服务返回的 Token 见「用量」。':loading&&!limits.length?'正在后台查询，可继续工作。':
-  info.quotaDetail||(expired?'数据已过期，请刷新查看最新额度。':!limits.length?
+  info.authIssue||info.quotaDetail||(expired?'数据已过期，请刷新查看最新额度。':!limits.length?
   p==='gravity'?(onWindows()?'独立 CLI 暂未上报额度。':'Antigravity 暂无可用额度数据。可在 Models & Usage 中核对。'):p==='cage'?'在 Debian 里查询 Claude Cage 默认账号，或等待任务上报。':'暂未上报，已有 Token 统计见「用量」。':'');
  return `<div class="quota" data-engine="${p}"><div class="line"><strong>${badge({provider:p},19)} ${h(aliases[p])}</strong>
- <span class="sourceState">${loading?dot('running')+' 更新中':limits.length?'剩余':expired?'已过期':'未上报'}</span></div>
+ <span class="sourceState">${loading?dot('running')+' 更新中':info.authIssue?connectionLabel(info):limits.length?'剩余':expired?'已过期':'未上报'}</span></div>
  ${S.root&&limits.length&&info.available===false&&!info.loading?`<p class="quotaOffline">${dot('waiting')} 当前工作间${connectionLabel(info)}。这里显示的是账号额度。 ${btn('links','查看连接','','textBtn')}</p>`:''}
  ${limits.map(l=>`<div class="line quotaLine"><span>${h(l.name)}</span><b title="${rounded(100-l.percent)}%">${leftPercent(l.percent)}</b></div>${meter(100-l.percent,true)}
  ${l.reset?`<small class="subtle">${at(l.reset*1000,true)} 重置</small>`:''}`).join('')}
  ${limits.length&&info.limitAt?`<small class="sample" title="${h(info.quotaSource||source)}">${h(source)} · ${at(info.limitAt,true)}</small>`:''}
+ ${desk?`<p class="fine quotaAccounts">Claude Code ${h(codeLabel(info))}<br>Desktop ${h(desk.account)} · ${h(desk.title)}</p>`:''}
  ${message?`<p class="fine">${h(message)}</p>`:''}
+ ${desk?cageRepairButton():''}
  ${(info.actions||[]).filter(a=>a.id==='refresh_limits').map(a=>btn('configure',ico('retry',14)+h(a.label),p+'|'+a.id,'mini','',S.configuring||S.busy||loading)).join('')}</div>`;
 }
 let expireLimits=null;
 function validLimits(info){
+ if(info.authIssue)return [];
  return (info.limits||[]).filter(l=>Number.isFinite(l.percent)&&l.percent>=0&&l.percent<=100&&(!l.reset||l.reset*1000>Date.now())&&(!info.limitUntil||info.limitUntil>Date.now()));
 }
 function quotaPanel(){

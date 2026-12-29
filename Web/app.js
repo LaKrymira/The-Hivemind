@@ -21,6 +21,7 @@ function toast(text,warning=false){
 }
 function receive(packet){
  switch(packet.type){
+ case 'connectionResult':testLinksUI.receive(packet);return;
  // Windows handles these accelerators in the host, including when the web view has focus.
  case 'addBee':
    if(onWindows()&&!ui.dialog&&!ui.pop&&!S.busy&&!S.configuring&&!board.gesture&&!flights.replay)openBee();
@@ -66,11 +67,16 @@ function receive(packet){
  case 'showQuota':
    ui.hidePanel=false;ui.right='quota';render();$('meters').scrollTop=0;return;
  case 'notice':
+   if(packet.request==='testConnections'){testLinksUI.receive(packet);return}
    if(packet.request==='saveBook'||packet.request==='handbook')bookProblem(packet);
    if(packet.request==='layout'){board.pending=null;absorbPositions(S);graph()}
+   const blocked=packet.request==='send'&&packet.root===S.root&&drafts.preflight(packet);
    if(packet.request==='send'&&!drafts.finish(packet,false))return;
    if(packet.request==='edit')document.querySelector('#overlay [data-act="save"]')?.removeAttribute('disabled');
    if($('send'))sendState();
+   if(blocked&&!ui.dialog){
+    testLinksUI.open(blocked);return;
+   }
    if(packet.request==='configure'&&ui.right!=='quota')connections();
    toast(packet.text,packet.error);return;
  case 'submitted':
@@ -92,7 +98,9 @@ function receive(packet){
    }
    ui.hidePanel=false;board.spotlight=packet.id;
    const router=$('role')?.value==='router'||find(packet.id)?.role==='router';
-   dismiss();switchDraft(supervised()||router?'flow':packet.id);ui.selected=packet.id;ui.right='chat';ui.autoChat=true;toast('已保存成员');return;
+   dismiss();switchDraft(supervised()||router?'flow':packet.id);ui.selected=packet.id;ui.right='chat';ui.autoChat=true;
+   if(find(packet.id))render();
+   toast('已保存成员');return;
  case 'state':
    if(onWindows()){
     // A restored desktop snapshot must never offer pairing or attach a desktop session.
@@ -101,9 +109,10 @@ function receive(packet){
    }
    const draftChange=drafts.prepare(packet);
    if(S.root!==packet.root){
+     testLinksUI.reset();
      dismiss();resetBoard();ui.target='flow';ui.selected='';ui.scale=1;ui.x=ui.y=0;ui.right='chat';ui.feed='events';ui.autoChat=true;
      clearTimeout(toastTimer);$('toast').hidden=true;$('toast').textContent='';
-     resetConversation();clearBooks();ui.childClosed.clear();ui.progress='';ui.fit=true;ui.unread=0;
+     resetConversation(packet.preferences);clearBooks();ui.childClosed.clear();ui.progress='';ui.fit=true;ui.unread=0;
    }
    if(ui.right!=='chat'&&S.root===packet.root&&S.messages.at(-1)?.id!==packet.messages.at(-1)?.id){
      const previous=new Set(S.messages.map(m=>m.id));
@@ -117,9 +126,10 @@ function receive(packet){
    if(flights.replay&&(S.busy||S.approvals.length))stopPlayback(false);
    if(S.approvals.length)ui.hidePanel=false;
    if(!find(ui.selected))ui.selected='';
-   if(S.approvals.length && S.approvals.some(a=>a.type==='join')&&ui.dialog==='links')dismiss();
+   if(S.approvals.some(a=>a.type==='join')&&['links','connectionTest'].includes(ui.dialog))dismiss();
    applyTheme();
    render();refreshModels();showTransfers();ui.seen=true;
+   if(ui.dialog==='connectionTest')testLinksUI.refresh();
    if(ui.dialog==='event')refreshEventMeter();
    if(S.preferences?.needsSetup&&ui.dialog!=='fatal')openSources(true);
  }
@@ -154,6 +164,8 @@ function closePop(restore=true){
  if(restore)focusBack(trigger);
 }
 function dismiss(){
+ $('links').setAttribute('aria-expanded','false');
+ if(ui.dialog==='connectionTest')testLinksUI.reset();
  if(ui.dialog==='sources'&&S.preferences?.needsSetup)return;
  if(ui.dialog==='book')cacheBookDraft();
  closePop();
@@ -186,6 +198,8 @@ function pop(trigger,body,key){
  if(!matchMedia('(prefers-reduced-motion:reduce)').matches)elem.animate([{transform:'scale(.96)',opacity:0},{transform:'scale(1)',opacity:1}],{duration:145,easing:'cubic-bezier(.23,1,.32,1)'});
 }
 function modal(key,title,body,foot='',wide=false){
+ $('links').setAttribute('aria-expanded',String(key==='links'));
+ if(ui.dialog==='connectionTest'&&key!=='connectionTest')testLinksUI.reset();
  closePop();
  if(!ui.dialog)lastFocus=actionTrigger||focusOrigin(document.activeElement);
  ui.dialog=key;confirmAction=null;
@@ -204,24 +218,78 @@ function confirmDo(label,body,action,accept='确认',warning=false){
 }
 function connections(){
  if(S.preferences?.needsSetup)return openSources(true);
- modal('links','连接 Agent','',btn('sources','选择接入的 Agent','','soft','',S.busy||S.configuring)+btn('discover',ico('retry',15)+'重新检查','','soft')+okBtn('dismiss','完成'));
+ const disabled=!S.root||S.busy||S.configuring;
+ modal('links','连接 Agent','',btn('sources','选择接入的 Agent','','soft','',S.busy||S.configuring)+
+  btn('testLinks','测试连接','','soft','仅验证连接，不发送任务',disabled)+
+  btn('repairLinks',ico('retry',15)+'一键检查并修复','','soft','一键检查并修复 · 不发送任务，不更改权限',disabled)+
+  okBtn('dismiss','完成'),true);
  connectionContent();
 }
+function desktopAccess(){
+ if(onWindows()||!S.root||!providerKeys().includes('cage'))return '';
+ const d=desktopState(),info=S.providers.cage||{},project=info.desktopProject;
+ const code=codeLabel(info);
+ const codeNote=codeState(info)==='ready'?(info.mounted===false||info.mountPending?'目录待确认':
+   !info.shared?'当前目录未共享':info.available?'可独立派工，无需唤醒 Desktop':'派工状态待检查'):
+   codeState(info)==='signed_out'?'仅无人值守派工需要登录':'请检查 Cage 默认账号';
+ const instruction=privateRoom()?'临时协作已暂停外部对话。':!S.relay?'本机消息通道未启动。':
+  !info.shared?'先检查项目共享范围。':project?.state==='switch'?'此工作间不在 Cage 的活动项目中。请切换到对应的共享项目。':
+  !project||project.state!=='ready'?'在 Cage 中选择对应的项目，再点「测试连接」。':
+  info.mountPending||info.mounted===false?'请先在「测试连接」中核对目录访问。':
+  info.bridge!=='loaded'?'在 Cage 的插件页启用 The Hivemind 并重新加载。':
+  !d.signed?(info.desktopAccount==='signed_out'?'要使用已有对话，请在 Cage 中打开并登录 Claude Desktop。':'请在 Cage 中核对 Desktop 账号状态。'):
+  S.cageDesktop!=='awake'?(info.available?'只有使用现有桌面对话时才需要打开 Desktop。':'在 Cage 内打开 Claude Desktop，等窗口出现后重新测试。'):
+  d.listening?'正在等待新消息。接收结束后会保留配对。':
+  d.prepared?'在已登录的桌面对话首次使用时自动接入，无需逐项目确认。':
+  d.paired?'配对已保留。在原对话接收一次即可等待下一条消息。':
+  d.suspended?(d.auto?'请重新测试自动接入。':'可重新开启自动接入。')+'若要手动接入，请先在原 Desktop 成员设置里点「撤销配对」。':
+  info.desktopLink==='revoked'?'此工作间已撤销配对。重新配对需要你确认。':
+  info.desktopLink==='conflict'?'发现旧的配对记录。核对后可手动重新配对。':
+  d.auto?'自动接入未就绪。请核对消息桥版本，或手动配对。':'首次手动配对需要在本窗口确认。';
+ const repair=['revoked','conflict'].includes(info.desktopLink);
+ const action=d.usable&&!d.listening&&!d.suspended?btn('copyJoin',ico('copy',13)+(repair?'复制重新配对说明':d.prepared||d.paired?'复制接收指令':'复制 Desktop 接入说明'),
+   '','mini desktopCopy','',S.configuring||!!info.loading):'';
+ const guide=d.usable&&!d.suspended?'<details class="testChat" data-connection-fold="desktop">'+connectionSummary('在 Claude Desktop 中使用')+
+   '<p>将指令粘贴到 Cage 内的目标对话。需要时从输入框的「+」或「/」找到 computer → swarm-bridge。'+
+   (d.prepared||d.paired?'用 swarm_roster 核对工作间。':'首次调用 swarm_join 后，请在工作台核对配对申请。')+
+   (d.relative?'指令含工作间相对路径。':'')+'</p>'+
+   '<p>swarm_receive 等待一次新消息。默认只收发消息，在成员设置里勾选参与后，主管才能在接收期间交给它普通任务。空闲对话不会被唤醒。</p></details>':'';
+ return '<div class="desktopAccess"><div class="line desktopInfo">'+dot(d.connected?'done':d.kind)+
+   '<b>Claude Desktop '+h(d.signed?d.account:d.title)+'</b><span>'+h(d.signed?d.title:d.account)+'</span>'+
+   (info.bridge==='loaded'?'':'<span>'+h(d.plugin)+'</span>')+'<span class="spacer"></span><strong>'+h(d.link)+'</strong></div>'+
+   '<p>'+h(instruction)+'</p><div class="linkButtons">'+action+
+   btn('sources',d.auto?'管理自动接入':'设置自动接入','','textBtn','',S.busy||S.configuring)+'</div>'+guide+
+   '<div class="desktopCode">Claude Code '+h(code)+' · '+h(codeNote)+'</div></div>';
+}
+function copyDesktopInstruction(){
+ const d=desktopState(),info=S.providers.cage;
+ if(!d.usable||d.listening||d.suspended||S.configuring||info.loading)return toast('连接已变化，请重新测试。',true);
+ const repair=['revoked','conflict'].includes(info.desktopLink);
+ const args=d.relative?{project:d.relative}:{};
+ const init=d.prepared||d.paired?'':'先调用 swarm_join，参数 '+JSON.stringify({name:proposedName('worker'),...args,...(repair?{rePair:true}:{})})+'，等我确认。';
+ const text='请使用 Cage 的 computer 消息桥连接 The Hivemind。'+init+
+   (d.relative?'所有工具都用同一个 project 参数。':'使用当前共享项目，省略 project。')+
+   '调用 swarm_roster '+JSON.stringify(args)+' 核对成员，再调用 swarm_receive '+JSON.stringify({...args,timeout:20})+
+   ' 等待一次消息。如果收到任务，用 swarm_send 回复原发送者，并把原消息 id 填入 replyTo。没有新消息就结束，不要循环接收或检查文件夹。';
+ post('copy',{text});toast('已复制，请粘贴到 Cage 里的 Claude Desktop 对话。');
+}
 function connectionContent(){
- dom('modalContent',`<div class="pathBox">${ico('folder')}<span>${h(S.root||'未选目录')}</span>${btn('choose','更换','','mini')}</div>`+
+ connectionDom('modalContent',`<div class="pathBox">${ico('folder')}<span>${h(S.root||'未选目录')}</span>${btn('choose','更换','','mini')}</div>`+
+ connectionHelp('“已就绪”代表什么？如何修复连接？')+
  providerKeys().map(p=>{
   let data=S.providers[p]||{};
   const list=onWindows()?[]:(data.actions||[]).filter(a=>a.id!=='refresh_limits');
-  return `<div class="linkRow"><div class="line"><strong>${badge({provider:p},20)} ${h(aliases[p])}</strong>${chip(connectionLabel(data),connectionReady(data)?'online':'')}</div>
-    ${p==='cage'?`<p class="desktopInfo">${dot(desktopState().kind)} Claude Desktop ${desktopState().title} · ${desktopState().plugin} · ${desktopState().link}</p>`:''}
-    <p>${h(data.detail||'请先打开工作间。')}${data.probe?.at?' · '+h(at(data.probe.at,true)):''}</p>
-    <div class="linkButtons">${textSource(p)?btn('preferences',ico('sliders',14)+'模型设置',p,'mini'):''}${S.root?btn('newProvider',ico('plus',14)+'添加成员',p,'mini','',S.busy):''}
+  const desk=p==='cage'&&desktopState();
+  return `<div class="linkRow"><div class="line"><strong>${badge({provider:p},20)} ${h(aliases[p])}</strong>${chip(desk&&connectionReady(data)?(desk.connected?'Code 和 Desktop 就绪':'Code 就绪'):desk?.connected?'Desktop 就绪':desk?.signed&&!data.available?'Desktop 已登录':connectionLabel(data),connectionReady(data)||desk?.connected?'online':'')}</div>
+    ${p==='cage'?desktopAccess():''}
+    ${p==='gravity'&&!onWindows()&&data.readonly?`<details class="testChat" data-connection-fold="isolation">${connectionSummary('需要隔离执行时 · '+(data.readonly.available?'可用':'查看限制'))}
+     <p>普通桌面任务无需单独申请只读授权。临时助手或受控文件修改等任务，会在单独的环境中执行，防止直接改动项目文件。</p>
+     <p>${h(data.readonly.detail)} ${data.readonly.at?h(at(data.readonly.at,true)):''}</p></details>`:''}
+    ${desk?.connected&&!data.available?'':'<p>'+h(data.detail||'请先打开工作间。')+(data.probe?.at?' · '+h(at(data.probe.at,true)):'')+'</p>'}
+    <div class="linkButtons">${textSource(p)?btn('preferences',ico('sliders',14)+'模型设置',p,'mini'):''}${S.root?btn('newProvider',ico('plus',14)+(p==='cage'?'添加 Code 成员':'添加成员'),p,'mini','',S.busy):''}
     ${unbound(p).length?btn('attachSession',ico('connect',14)+'加入已有会话 · '+unbound(p).length,p,'mini','',S.busy):''}
     ${list.map(a=>btn('configure',h(a.label),p+'|'+a.id,'mini','',S.configuring||S.busy)).join('')}</div></div>`;
- }).join('')+(onWindows()?`<p class="fine">${privateRoom()?'临时协作已开启，Codex 临时执行，Antigravity 不参与。':'只使用所选运行端，不接管桌面会话。'}</p>`:`<details class="instructions"><summary>已有的 Cage 桌面对话如何加入？</summary>
- <p>在 Cage 的插件页确认 The Hivemind（swarm-bridge）的权限，重新加载后在同一项目调用 <code>swarm_join</code>。在本窗口同意配对。在上级项目中，五个工具都要带相对目录参数，例如 <code>project="${h(pathName(S.root))}"</code>。</p>
- <p>用 <code>swarm_send</code> 主动发送，<code>swarm_receive</code> 等待一次回复。接收工具空闲时不会自动唤醒原对话。需要自动处理任务时，请直接添加 Claude Cage 成员。</p>
- ${S.root?btn('copyJoin',ico('copy',14)+'复制对话接入说明','','mini'):''}</details>
+ }).join('')+(onWindows()?`<p class="fine">${privateRoom()?'临时协作已开启，Codex 临时执行，Antigravity 不参与。':'只使用所选运行端，不接管桌面会话。'}</p>`:`
  <p class="fine">${privateRoom()?'临时协作已开启 · 已排除 Antigravity 和外部会话':S.relay?'本机消息桥已开启 · 原客户端沿用各自权限':'仅使用已选择的 Agent'}</p>`));
 }
 function unbound(p,id){
@@ -393,18 +461,30 @@ function details(b){
  ${helperCapability(b)}<div id="detailUsage" data-member="${h(b.id)}">${usageRow(b)}</div><p class="break">${h(b.summary)}</p>`,
  btn('openBook',ico('book',14)+'岗位说明',b.id,'soft')+(b.role==='router'?'':btn('sub','添加 Subagent',b.id,'soft','',S.busy))+btn('edit','成员设置',b.id,'primary','',S.busy));
 }
-function send(){
- const text=$('prompt').value.trim(),target=ui.target,address=drafts.address();
- if(!text||$('send').disabled)return;
- const dispatch=(delegate,flow)=>{
-  if(address!==drafts.address()||text!==$('prompt').value.trim()||$('send').disabled||
+function imageCapable(member){
+ return !!member&&!member.sourceDisabled&&!member.attached&&['codex','cage'].includes(member.provider);
+}
+function send(review=false){
+ const draft=$('prompt').value.trim(),target=ui.target,address=drafts.address(),version=imageInput.version();
+ const settingsOnly=review===true&&target==='flow'&&!draft&&!imageInput.has()&&S.root&&!ui.progress&&!S.busy&&!S.stopping&&!S.configuring;
+ if(!settingsOnly&&((!draft&&!imageInput.has())||imageInput.busy()||$('send').disabled))return;
+ const dispatch=(delegate,flow,revision)=>{
+  if(address!==drafts.address()||draft!==$('prompt').value.trim()||version!==imageInput.version()||$('send').disabled||
      target!=='flow'&&!drafts.permitted(find(target)))return toast('收件人、草稿或协作状态已变化，请重新确认。',true);
-  drafts.begin(delegate?.follow||flow?.follow);sendState();
+  const images=imageInput.payload(),text=dispatchGoal(),media={};
+  if(images.length){
+   const recipient=target!=='flow'?find(target):delegate?
+    delegate.members.map(find).find(b=>b?.role==='router')||find(delegate.leader):supervisor();
+   if(!imageCapable(recipient))return toast('当前收件人不支持图片。请使用工作台管理的 Codex 或 Claude Cage。',true);
+   media.images=images;
+   media.imageRecipient={id:recipient.id,provider:recipient.provider,model:recipient.model||''};
+  }
+  drafts.begin(delegate?.follow||flow?.follow,revision);sendState();
   const token=ui.progress;
-  try{post('send',{text,target,token,interrupt:true,...(delegate?{delegate}:flow?{flow}:{})})}
+  try{post('send',{text,target,token,interrupt:true,...media,...(revision?{projectRevision:revision}:{}),...(delegate?{delegate}:flow?{flow}:{})})}
   catch{drafts.finish({token},false);sendState();toast('发送请求未完成，已保留草稿。请先核对是否送达。',true)}
  };
- if(isAuto())confirmDispatch(dispatch);
+ if(isAuto())confirmDispatch(dispatch,review===true);
  else if(target==='flow'){
   const nodes=S.bees.filter(b=>b.enabled&&!privateExclusion(b)),bad=nodes.filter(b=>b.provider!=='peer'&&!S.providers[b.provider]?.available);
   const owner=supervisor();
@@ -412,10 +492,17 @@ function send(){
   if(issue)return toast(issue+'，请先更换主控。',true);
   if(supervised()&&!nodes.some(b=>['worker','review'].includes(b.role)))return toast('请启用可参与的 Worker 或 Reviewer，或直接向主管提问。',true);
   if(bad.length){connections();toast(onWindows()?'有参与成员尚未连接。请检查相应运行端，或在成员设置中取消参与。':'有参与成员尚未连接。可完成绑定，或在成员设置中取消参与。',true);return}
-  confirmPipeline(nodes,dispatch);
+  confirmPipeline(nodes,dispatch,review===true);
  }else if(!onWindows()&&find(target)?.session&&find(target)?.attached){
    confirmDo('发到已绑定的原会话？','<p>沿用该客户端的权限和会话历史。若对方忙碌，消息可能在下一轮到达。</p>',dispatch,'发送');
  }else dispatch();
+ if(settingsOnly&&ui.dialog==='confirm'&&$('rememberDispatch')){
+  $('dialogTitle').textContent='项目分配设置';
+  $('modalContent').querySelector('.confirmGoal')?.remove();
+  $('overlay').querySelector('.modalFoot [data-act="confirmed"]').hidden=true;
+  $('overlay').querySelector('.modalFoot [data-act="dismiss"]').textContent='完成';
+  confirmAction=null;
+ }
 }
 
 
@@ -423,17 +510,25 @@ function switchDraft(next){
  if(next===ui.target){if(next==='flow'&&!$('prompt').value)drafts.take(next);return}
  drafts.park();ui.target=next;drafts.take(next);
 }
+function fillDraft(text,original){
+ const box=$('prompt');
+ // Programmatic edits must detach the old receipt just like typing.
+ box.value=text;box.dispatchEvent(new Event('input'));box.focus();
+ if(original?.imageCount)toast('已放回文字，原消息中的 '+original.imageCount+' 张图片需要重新添加。');
+ else if(original)toast('已放回草稿，请确认后再发送');
+}
 function restoreFailed(id){
  const m=S.messages.find(x=>x.id===id);
  if(!m||m.from!=='user'||!find(m.to)||!['异常','未发送','中断，未重发'].includes(m.delivery))return;
  if(!drafts.permitted(find(m.to)))return toast('当前无法单独联系原收件人，消息未放入其他对话。',true);
  if(m.text.length>$('prompt').maxLength){toast('消息较长，请使用复制按钮分段编辑。',true);return}
+ if(imageInput.has())return toast('草稿中已有图片，请先发送或移除图片。',true);
  selectMember(m.to);
  const box=$('prompt');
  if(box.value&&box.value!==m.text){
   toast('已有草稿，未覆盖。可以复制原消息后自行合并。',true);box.focus();return;
  }
- box.value=m.text;sendState();box.focus();toast('已放回草稿，请确认后再发送');
+ fillDraft(m.text,m);
 }
 function selectMember(id=''){
  ui.hidePanel=false;switchDraft(find(id)?.role==='router'||supervised()&&id!==supervisor()?.id?'flow':id||'flow');ui.selected=id;ui.autoChat=true;ui.right='chat';ui.unread=0;render();
@@ -528,7 +623,7 @@ const taskActions={
  recent:(t,path)=>{if(!workspaceLocked()&&S.recent?.includes(path))post('recent',{path})},
  reveal:(t,path)=>post('reveal',{path}),
  theme:t=>pop(t,[['system','contrast','跟随系统'],['light','sun','浅色'],['dark','moon','深色']].map(([v,i,n])=>btn('setTheme',ico(i)+n+(S.theme===v?ico('check',14):''),v)).join(''),'theme'),
- setTheme:(t,value)=>post('theme',{value}),pin:()=>post('pin'),preferences:(_,tab)=>openPreferences(tab),sources:()=>openSources(false),links:connections,team,discover:()=>post('discover'),
+ setTheme:(t,value)=>post('theme',{value}),pin:()=>post('pin'),preferences:(_,tab)=>openPreferences(tab),sources:()=>openSources(false),links:connections,testLinks:()=>testLinksUI.open(),repairLinks:(_,id)=>testLinksUI.repair(id),team,discover:()=>post('discover'),
  configure:(t,x)=>{
    const [provider,option]=x.split('|'),a=S.providers[provider]?.actions?.find(q=>q.id===option);
    if(!a)return;
@@ -547,10 +642,7 @@ const taskActions={
  resumeMail:(t,id)=>confirmDo('回传给 '+title(id)+'？',
   '<p>将保留的回复交给这位成员，请它继续原任务。这会使用一次模型调用。也可以等到下次向它发送消息时一并传递。</p>',
   ()=>post('resumeMail',{id}),'立即回传'),
- copyJoin:()=>{
-  let text='请调用 swarm_join，以 '+proposedName('worker')+' 加入 The Hivemind。目标工作间为 '+S.root+'。如果当前 Cage 项目就是该目录，省略 project。如果当前项目是它的上级目录，五个蜂群工具都要传入相对路径 project。请用 swarm_roster 确认名单，然后用 swarm_receive 等一次消息。收到任务后，用 swarm_send 回复原发送者，replyTo 填入原消息 id。不要定时检查文件或循环调用接收工具。';
-  post('copy',{text});toast('接入说明已复制，请粘贴到 Cage 对话中');
- },
+ copyJoin:copyDesktopInstruction,
  copyID:(t,id)=>{post('copy',{text:id});toast('成员 ID 已复制')},
  preset:(t,value)=>confirmDo('用模板替换现有成员？',onWindows()?'<p>成员关系与专属会话关联将被替换，保留历史消息。模板默认只读。</p>':'<p>成员关系与本面板的会话关联将被替换。保留历史消息，原客户端会话不会被删除。模板默认只读。</p>',()=>post('preset',{mixed:value==='mixed'}),'应用模板'),
  showSkill:()=>post('supervisorSkill'),historyPreview:()=>post('historyPreview'),
@@ -584,9 +676,10 @@ const taskActions={
   const r=S.runs.find(x=>x.id===id);if(!r)return;
   if(!r.text)return toast('没有可填入的原目标。',true);
   if(r.text.length>$('prompt').maxLength)return toast('原目标较长，请复制后分段编辑。',true);
+  if(imageInput.has())return toast('草稿中已有图片，请先发送或移除图片。',true);
   dismiss();setDispatchMode(r.mode==='auto'?'auto':'full',r.leader);
   if($('prompt').value&&$('prompt').value!==r.text){toast('已有草稿，未覆盖。');return}
-  $('prompt').value=r.text;sendState();$('prompt').focus()
+  fillDraft(r.text,S.messages.find(m=>m.id===r.message||m.run===r.id&&m.stage==='goal'))
  },
  pause:()=>post('pause'),stop:()=>confirmDo('停止派工？',onWindows()?'<p>取消本机任务和等待，保留已发生的文件变更。</p>':'<p>取消本机任务和等待。已由原客户端接收的任务可能仍在执行，文件变更会保留。</p>',()=>post('stop'),'停止',true),
  right:(t,v)=>{ui.right=v;ui.allUsage=false;if(v==='chat')ui.unread=0;rightPanel();$('meters').scrollTop=0},
@@ -597,7 +690,7 @@ const taskActions={
  jumpThread:(_,id)=>locateExchange(id),jumpResult:(_,id)=>locateExchange(id,true),
  lead:(_,id)=>setDispatchMode('auto',id,conversation.follow),leadDirect:(_,id)=>setDispatchMode('auto',id,'',true),
  dispatchMode:(_,mode)=>setDispatchMode(mode,'',conversation.follow),follow:(_,id)=>followGoal(id),
- endFollow:()=>{conversation.follow='';composeRecipient(find(ui.target));$('prompt').focus()},
+ endFollow:()=>{conversation.follow='';composeRecipient(find(ui.target));sendState();$('prompt').focus()},
  attach:t=>S.files.length?pop(t,'<div class="popTitle">插入相对路径</div>'+S.files.map(f=>btn('filePath',ico('file')+`<span class="clip">${h(f.path)}</span>`+(f.historical?chip('历史'):''),f.path,'',f.path)).join(''),'attach'):toast('目前没有变更的文件。也可以直接输入项目内的相对路径。'),
  filePath:(t,path)=>{
   if(!S.files.some(f=>f.path===path))return toast('路径已更新，请重新选择。');
@@ -608,8 +701,8 @@ const taskActions={
  draft:(t,text)=>{
   const el=$('prompt');el.focus();
   if(el.value)return toast('已有草稿，未覆盖。');
-  el.value=text;sendState()
- },send,
+  fillDraft(text)
+ },send:()=>send(),reviewDispatch:()=>send(true),clearProjectDefault,
  dismiss,confirmed:()=>{const fn=confirmAction;dismiss();fn?.()}
 };
 let drag=null,skipClick=false;

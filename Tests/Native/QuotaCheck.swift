@@ -27,6 +27,18 @@ private func checkNativeBalance() throws {
             "dsh":["available":false, "balance":balance, "limits":[["percent":73]]]
         ]])
     }
+    let signedOut = QuotaReport(["root":"/sample", "preferences":["sources":["cage"]], "providers":[
+        "cage":["available":false, "authIssue":"Cage 内的 Claude Code 未登录。",
+                "limits":[["name":"旧账号","percent":77]]]
+    ]])
+    try require(show(signedOut).contains("Code 未登录") && signedOut.sources.first?.limits.isEmpty == true,
+                "Code login and quota cannot be inferred from Desktop presence")
+    let conflict = QuotaReport(["root":"/sample", "preferences":["sources":["cage"]], "providers":[
+        "cage":["available":false,"codeStatus":"conflict","codeLogin":"signed_in",
+                "authIssue":"登录记录不一致，无法依据旧的未登录提示判断。"]
+    ]])
+    try require(show(conflict).contains("Code 待核对") && !show(conflict).contains("Code 未登录"),
+                "An account mismatch takes precedence over an obsolete sign-out label")
     let ready = sample("ready")
     let labels = show(ready.valid(at:now))
     try require(["可用余额 · CNY","50.30","可用余额 · USD","-0.000000000001"].allSatisfy(labels.contains)

@@ -15,6 +15,10 @@ def supported_sources(choices):
     return [p for p in choices if not WINDOWS or p != "cage"]
 
 
+def cage_auto_supported(choices):
+    return sys.platform == "darwin" and not WINDOWS and "cage" in (choices or ())
+
+
 class SourceSelection:
     @property
     def needs_setup(self):
@@ -59,8 +63,12 @@ class SourceSelection:
         before = set(self.selected_sources)
         disabled = before - selected
         added = selected - before
+        privacy_changed = old["privateMode"] != new["privateMode"]
+        desktop_changed = old.get("cageDesktopAuto", False) != new.get("cageDesktopAuto", False)
+        reconnect = cage_auto_supported(selected) and (
+            desktop_changed or privacy_changed or (bool(disabled) and new.get("cageDesktopAuto", False)))
         changed = {n for n in ("local", "dsh") if old[n] != new[n]}
-        if old["privateMode"] != new["privateMode"] or old["supervisorOnly"] != new["supervisorOnly"]:
+        if privacy_changed or old["supervisorOnly"] != new["supervisorOnly"]:
             changed.update(("local", "dsh", "codex", "cage"))
         atomic(self.preference_file, new)
         self.preferences, self.runtime_info = new, runtime
@@ -82,12 +90,22 @@ class SourceSelection:
                 self.providers.pop(name, None)
                 self.state["reports"].pop(name, None)
                 self.checked.pop(name, None)
-            if disabled or old["privateMode"] != new["privateMode"]:
-                self.deny_all()
+            if reconnect:
+                # Discard in-flight reads under the old authorization. Keep
+                # account and mount failures until the fresh check resolves.
+                self.provider_epoch["cage"] += 1
+                self.cage_probe_pending = False
+                if "cage" in self.providers:
+                    self.providers["cage"].update(loading=False, refreshing=False, desktopLink="off")
+            if disabled or privacy_changed:
                 self.auto_budget = 0
                 self.state["trust"] = self.round_trips = False
+            if disabled or privacy_changed or desktop_changed:
+                self.deny_all()
                 if self.relay.server:
                     await self.relay.close()
+                else:
+                    self.relay.reset()
             if "gravity" in disabled:
                 self._stop_gravity_watch()
             if "cage" in disabled:
@@ -114,20 +132,27 @@ class SourceSelection:
             self.configuring = False
         if self.root:
             for name in DESKTOP:
-                if name in added:
+                if name == "cage" and reconnect:
+                    self.launch(self.discover("cage", desktop_connect=True))
+                elif name in added:
                     self.launch(self.discover(name))
         elif self.interactive:
             self.state["bees"] = starter(new["sources"], private=self.private_mode)
             self.runtime = {}
 
-    async def set_sources(self, raw):
+    async def set_sources(self, raw, *, cage_auto=None):
         packet = dict(type="sourcesResult", ok=False)
         try:
             self.no_work()
             check(not self.switching, "请等待工作间切换完成。")
             choices = normalize_sources(raw)
             check(choices == supported_sources(choices), "Claude Cage 暂不支持 Windows，不会接入本机 Claude。")
-            new = self.preferences | dict(sources=choices)
+            check(cage_auto is None or type(cage_auto) is bool, "Desktop 自动接入开关值无效。")
+            supported = cage_auto_supported(choices)
+            check(not cage_auto or supported, "请先在 Mac 上选择 Claude Cage。")
+            if cage_auto is None:
+                cage_auto = self.preferences.get("cageDesktopAuto", False)
+            new = self.preferences | dict(sources=choices, cageDesktopAuto=supported and cage_auto)
             for p in ("local","dsh"):
                 new[p] = new[p] | dict(enabled=p in choices)
             runtime = self.runtime_for(new)

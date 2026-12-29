@@ -31,7 +31,10 @@ const until = (check, label) => new Promise((resolve, reject) => {
 });
 window.quotaTest = {
     ready() {
-        return until(() => latestState?.root === first && latestState.quotaVisible === false &&
+        // The harness deliberately defers the first file-system report. Wait
+        // for it before installing time-sensitive, synthetic account samples.
+        return until(() => latestState?.root === first && latestState.fs && !latestState.fsPending &&
+                latestState.quotaVisible === false &&
                 ['codex','gravity','cage'].every(p => latestState.providers[p]?.available) &&
                 document.title === 'The Hivemind' && floatButton?.getClientRects().length && pressed(false),
                 'ready state and visible Hivemind toolbar');

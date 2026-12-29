@@ -293,6 +293,9 @@ class Cli(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(args[0], self.binary)
                 if args[1:] == ("--version",):
                     data = self.version
+                elif args[1:] == ("login", "--status"):
+                    self.assertEqual(kwargs["stdout"], asyncio.subprocess.DEVNULL)
+                    data, status = b"PRIVATE_LOGIN", self.result_code
                 elif args[1:] == ("models",):
                     data = MODEL_ROWS
                 elif args[1:] == ("usage", "--json"):
@@ -321,6 +324,19 @@ class Cli(unittest.IsolatedAsyncioTestCase):
             if event.get("text", "").endswith("执行中"):
                 self.started.set()
         return gravity.Adapter(str(self.root), options, emit)
+
+    async def test_manual_login_probe_discards_identity_and_never_dispatches(self):
+        report = await gravity.test_connection(str(self.root))
+        self.assertTrue(report["available"])
+        self.assertEqual([r["status"] for r in report["checks"]], ["ok", "ok", "ok"])
+        self.assertNotIn("PRIVATE_LOGIN", str(report))
+        self.assertEqual(self.calls[-2:], [(self.binary,"login","--status"), (self.binary, "models")])
+        self.result_code = 1
+        report = await gravity.test_connection(str(self.root))
+        self.assertFalse(report["available"])
+        self.assertIn("agy login", str(report["steps"]))
+        self.assertNotIn("PRIVATE_LOGIN", str(report))
+        self.assertEqual(self.calls[-1], (self.binary,"login","--status"))
 
     async def test_discovery_and_quota_only_use_signed_cli_in_neutral_directory(self):
         report = await gravity.discover(str(self.root))

@@ -24,6 +24,7 @@ from .file_events import file_event
 
 _PLUGIN = "swarm-bridge"
 _ACTIVE: set[tuple[str, str]] = set()
+_CHECKING = {}
 _LIMIT = 4 * 1024 * 1024
 _FILE_TOOLS = {"Read": "read", "Write": "write", "Edit": "edit",
                "NotebookEdit": "edit", "MultiEdit": "edit"}
@@ -31,6 +32,24 @@ _FILE_TOOLS = {"Read": "read", "Write": "write", "Edit": "edit",
 
 class CageError(RuntimeError):
     """A user-facing error without CLI transcript, account or credential content."""
+
+
+class _Transient(CageError):
+    """Only a failed read, before a model process exists, is safe to repeat."""
+
+
+class _MountTimeout(CageError):
+    """Closing the CLI cannot cancel a guest filesystem request awaiting macOS."""
+
+
+class LoginRequired(CageError):
+    login_required = True
+
+
+_SIGNED_OUT = "Cage 默认账号的 Claude Code 未登录。先点「一键检查并修复」，仍未登录时在 Cage 的「账号管理」中核对默认账号并点「授权 Code」。"
+_MOUNT_WAIT = "Cage 已登记项目，读取共享目录超时。"
+_FOLDER_CHECK = "先查看 Mac 是否有文件夹访问提示，核对应用和目录后自行选择。"
+_FOLDER_SETTINGS = "若此前拒绝过访问，可在「系统设置 → 隐私与安全性 → 文件与文件夹」检查 The Hivemind 的权限。"
 
 
 def _binary() -> str:
@@ -58,8 +77,112 @@ def _workspace(workspace: str) -> Path:
 def _enrolled(root: Path, status: dict) -> bool:
     # A nested project can use an already shared parent, but inference still
     # runs in the exact selected directory. A sibling with the same prefix cannot.
-    return any(isinstance(path, str) and os.path.isabs(path) and root.is_relative_to(Path(path))
-               for path in status.get("projects") or [])
+    paths = status.get("projects") if isinstance(status, dict) else None
+    return isinstance(paths, list) and any(
+        isinstance(path, str) and os.path.isabs(path) and root.is_relative_to(Path(path)) for path in paths)
+
+
+def _desktop_project(root: Path, status: dict):
+    """Only the active project supplies the host plugin's PROJECT_DIR."""
+    paths = status.get("projects")
+    active = status.get("workspace")
+    if not _enrolled(root, status):
+        return {"state":"unshared"}, None, None
+    if not isinstance(active, str) or not isinstance(paths, list):
+        return {"state":"unknown"}, None, None
+    groups = status.get("project_groups")
+    bases = ([g.get("workspace") for g in groups if isinstance(g, dict)]
+             if isinstance(groups, list) else paths)
+    options = [Path(p) for p in bases if isinstance(p, str) and p in paths
+               and os.path.isabs(p) and root.is_relative_to(p) and Path(p) != Path(p).parent]
+    if not options:
+        return {"state":"unknown"}, None, None
+    # Do not switch away from a valid project to a deeper one. A transient
+    # folder grant or secondary folder of a group isn't a project itself.
+    base = Path(active) if active and Path(active) in options else max(options, key=lambda p: len(p.parts))
+    relative = "" if root == base else str(root.relative_to(base))
+    if (len(relative) > 1024 or relative.startswith("~") or re.match(r"^[A-Za-z]:", relative)
+            or "\\" in relative or any(ord(c)<32 for c in relative)):
+        return {"state":"unsupported"}, None, None
+    if str(base) == active:
+        return {"state":"ready","project":relative}, None, None
+    # Scope a single explicit switch to this root, this active project and
+    # this exact already shared destination. The UI never supplies a path.
+    revision = hashlib.sha256(json.dumps([str(root), active, str(base)]).encode()).hexdigest()
+    depth = len(root.relative_to(base).parts)
+    target = "此工作间" if not depth else f"此工作间上方 {depth} 级的已共享项目"
+    option = {"id":"desktop_project_"+revision, "label":"切换 Cage 项目",
+              "warning":f"将 Cage 的活动项目切换到{target}。使用项目目录的插件会重新连接。不会新增共享、改变账号或发送消息。"}
+    return {"state":"switch"}, option, base
+
+
+def _verified_bridge(directory, host, entry):
+    """Only preconfigure our installed, unmodified default-instance bridge."""
+    if (host.get("running") is not True or host.get("available") is not True or host.get("enabled") is not True
+            or entry.get("enabled") is not True or entry.get("loaded") is not True
+            or not isinstance(entry.get("tools"), list)):
+        return False
+    names = {t.get("name") for t in entry.get("tools", ()) if isinstance(t, dict) and isinstance(t.get("name"), str)}
+    if not {"swarm_join","swarm_roster","swarm_send","swarm_receive","swarm_leave"}.issubset(names):
+        return False
+    folder = directory / _PLUGIN
+    source = Path(__file__).resolve().parents[1] / "CagePlugin"
+    try:
+        if folder.is_symlink() or folder.resolve(strict=True) != folder:
+            return False
+        for name in ("plugin.json", "server.py"):
+            dest = folder / name
+            meta = dest.lstat()
+            reference = (source / name).read_bytes()
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o022
+                    or meta.st_size != len(reference) or dest.read_bytes() != reference):
+                return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
+async def desktop_access(workspace, info):
+    """Recheck the live Cage grant before a previously authorized plugin request."""
+    if (not info.get("shared") or not info.get("bridgeVerified") or info.get("mounted") is False
+            or info.get("mountPending") or info.get("desktopAccount") != "ready"):
+        return False
+    try:
+        root = _workspace(workspace)
+        # Leave time for the socket response even for a zero-timeout receive.
+        async with asyncio.timeout(1.25):
+            status, host, roster = await asyncio.gather(
+                _agent("status"), _host_tools(), _agent("claude-accounts.get"), return_exceptions=True)
+        _ready(status)
+        project, _, _ = _desktop_project(root, status)
+        if (project["state"] != "ready" or project != info.get("desktopProject")
+                or _desktop_account(roster) != "ready" or isinstance(host, BaseException)):
+            return False
+        directory, tools = host
+        entry = next((p for p in tools.get("plugins", [])
+                      if isinstance(p, dict) and p.get("name") == _PLUGIN), {})
+        return _verified_bridge(directory, tools, entry)
+    except (TimeoutError, CageError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+async def activate_desktop(workspace, action, *, current=lambda: True):
+    """Select a previously registered project. Never create, grant or repair a share."""
+    root = _workspace(workspace)
+    status = await _agent("status")
+    _ready(status)
+    _, option, base = _desktop_project(root, status)
+    if not option or option["id"] != action or _workspace(str(base)) != base or not current():
+        raise CageError("Cage 项目或授权范围已变化，请重新测试连接。")
+    if isinstance(status.get("job"), dict) and status["job"].get("status") in ("accepted", "running", "pending"):
+        raise CageError("Cage 正在执行其他操作，本次未切换项目。")
+    await _agent("project.open", {"workspace":str(base), "add":False, "activate":True})
+    actual = await _agent("status")
+    _ready(actual)
+    if (not current() or actual.get("workspace") != str(base)
+            or _desktop_project(root, actual)[0]["state"] != "ready"):
+        raise CageError("未能确认 Cage 的活动项目，请重新测试连接。")
+    return "已切换到现有共享项目，未新增共享。"
 
 
 def _uuid(value) -> bool:
@@ -138,7 +261,7 @@ async def _short(args, *, data=None, cwd=None, timeout=10):
         output, _ = await asyncio.wait_for(proc.communicate(data), timeout)
         return proc.returncode, output
     except asyncio.TimeoutError:
-        raise CageError("Cage 响应超时。请在 Cage 中核对状态，本次操作不会自动重试。") from None
+        raise _Transient("Cage 响应超时。请在 Cage 中核对状态。") from None
     finally:
         await _stop(proc)
 
@@ -158,7 +281,7 @@ async def _agent(name, payload=None):
     if rc == 4 or isinstance(envelope, dict) and envelope.get("status") == "accepted":
         raise CageError("Cage 尚未确认操作完成，请在工作台核对。")
     if rc or not isinstance(envelope, dict) or envelope.get("status") != "completed":
-        raise CageError("Cage 操作未完成，请检查工作台、共享目录和运行状态。")
+        raise _Transient("Cage 操作未完成，请检查工作台、共享目录和运行状态。")
     return envelope.get("data") or {}
 
 
@@ -178,25 +301,78 @@ async def _host_tools():
 
 
 def _ready(status: dict):
-    if not status.get("vm_running") or not status.get("ready"):
+    if not isinstance(status, dict) or status.get("account_locked"):
+        raise CageError("请在 Mac 上打开 Cage，先解锁工作台，再测试连接。")
+    if status.get("vm_running") is not True or status.get("ready") is not True:
         raise CageError("请先在 Mac 打开 Cage 并解锁 Debian。")
-    if not status.get("network_open"):
+    if status.get("network_open") is not True:
         raise CageError("Cage 外网尚未打开，请在工作台检查网络。")
 
 
 _WINDOWS = {"five_hour": "5 小时", "seven_day": "7 天"}
 
 
-def _default_account(roster):
+def _selected_account(roster):
     if not isinstance(roster, dict) or not isinstance(roster.get("accounts"), list):
         return None
     wanted = roster.get("default_account")
     if not isinstance(wanted, str) or not wanted:
         return None
     return next((account for account in roster["accounts"]
-                 if isinstance(account, dict) and account.get("id") == wanted
-                 and account.get("status") == "ready" and account.get("enabled") is True
-                 and not account.get("code_unlinked")), None)
+                 if isinstance(account, dict) and account.get("id") == wanted), None)
+
+
+def _default_account(roster):
+    account = _selected_account(roster)
+    if (account and account.get("status") == "ready" and account.get("enabled") is True
+            and not account.get("code_unlinked")):
+        return account
+    return None
+
+
+def _desktop_account(roster):
+    status = (_selected_account(roster) or {}).get("desktop_status")
+    if status == "ready":
+        return "ready"
+    if status in ("signed_out", "logged_out", "expired", "unauthorized"):
+        return "signed_out"
+    return "unknown"
+
+
+def _account_issue(roster):
+    """An awake Desktop and a shared project say nothing about the Code login."""
+    if not isinstance(roster, dict) or not isinstance(roster.get("accounts"), list):
+        return "暂时无法核对 Cage 的 Claude Code 账号，请重新检查连接。"
+    account = _selected_account(roster)
+    if not account:
+        return "Cage 未设置可用的 Claude Code 默认账号。请在 Cage 确认账号。"
+    if account.get("code_unlinked"):
+        return "Cage 的默认账号未关联 Claude Code。请在 Cage 确认关联。"
+    if account.get("enabled") is False:
+        return "Cage 的 Claude Code 默认账号已停用。"
+    if account.get("status") in ("signed_out", "logged_out", "expired", "unauthorized"):
+        return _SIGNED_OUT
+    if account.get("usage_status") == "identity_changed":
+        return "Cage 提示 Claude Code 账号已变更。请在 Cage 确认默认账号。"
+    if _default_account(roster) is None:
+        return "Cage 的 Claude Code 默认账号尚未就绪。"
+    return ""
+
+
+async def _read_roster():
+    """Retry only the local, side-effect-free read, never a login or quota query."""
+    try:
+        return await _agent("claude-accounts.get")
+    except _Transient:
+        await asyncio.sleep(.25)
+        return await _agent("claude-accounts.get")
+
+
+async def account_issue():
+    try:
+        return _account_issue(await _read_roster())
+    except _Transient:
+        raise CageError("暂时无法核对 Cage 的 Claude Code 登录状态，未发送任务。") from None
 
 
 def _window(name, percent, reset, now):
@@ -291,13 +467,21 @@ async def check_connection(workspace: str) -> dict:
     return await discover(workspace, quick=True)
 
 
-async def discover(workspace: str, *, quick=False) -> dict:
+async def discover(workspace: str, *, quick=False, verify_code=False) -> dict:
     info = {"available": False, "detail": "", "sessions": [], "actions": [], **cage_models.catalog()}
     try:
         root = _workspace(workspace)
         status = await _agent("status")
+        # A paused network blocks Code but says nothing about a local Desktop.
+        if isinstance(status, dict) and not status.get("account_locked"):
+            if status.get("vm_running") is False:
+                info["guestReady"] = False
+            elif status.get("vm_running") is True and status.get("ready") is True:
+                info["guestReady"] = True
         _ready(status)
-        if _enrolled(root, status):
+        info["shared"] = _enrolled(root, status)
+        info["desktopProject"], switch, _ = _desktop_project(root, status)
+        if info["shared"]:
             info["available"] = True
             info["detail"] = "已共享 · Claude Code 流式会话，可续接本应用的任务。模型权限取决于 Cage 账号。"
             info["sessions"] = [
@@ -310,17 +494,28 @@ async def discover(workspace: str, *, quick=False) -> dict:
                 "id": "share", "label": "共享给 Cage",
                 "warning": "将所选项目登记为 Cage 持久共享目录。Debian 可以访问其中的文件。请确认只包含愿意共享的内容。"
             })
-        checks = [_host_tools(), _agent("claude-accounts.get")]
+        host_info, roster = await asyncio.gather(_host_tools(), _read_roster(), return_exceptions=True)
+        info["desktopAccount"] = _desktop_account(roster)
+        issue = ("暂时无法核对 Cage 的 Claude Code 登录状态。" if isinstance(roster, BaseException)
+                 else _account_issue(roster))
+        info["codeStatus"] = "signed_out" if issue == _SIGNED_OUT else "unknown" if issue else "ready"
+        if verify_code:
+            # Keep the reference identity inside this call. No email, profile ID
+            # or command output is part of a snapshot, a report, or the log.
+            info["codeLogin"] = await _guest_login(_selected_account(roster))
+        if issue:
+            info.update(available=False, sessions=[], authIssue=issue,
+                        detail=issue if info["shared"] else info["detail"]+" "+issue)
         if info["available"] and not quick:
-            checks.append(_short(cage_models.PROBE, data=cage_models.REQUEST, timeout=5))
-        host_info, roster, *catalog = await asyncio.gather(*checks, return_exceptions=True)
-        if catalog and not isinstance(catalog[0], BaseException):
-            rc, output = catalog[0]
-            if rc == 0:
-                info.update(cage_models.catalog(output))
+            try:
+                rc, output = await _short(cage_models.PROBE, data=cage_models.REQUEST, timeout=5)
+                if rc == 0:
+                    info.update(cage_models.catalog(output))
+            except CageError:
+                pass  # Keep the built-in catalog if the optional SDK probe times out.
         # Never put the raw account roster or identity in provider details/events.
         account = _default_account(roster)
-        if account:
+        if account and not info.get("authIssue"):
             if meters := _account_limits(account):
                 info.update(limits=meters, limitAt=_reported_at(account, meters))
             info["actions"].append({
@@ -329,7 +524,9 @@ async def discover(workspace: str, *, quick=False) -> dict:
             })
         if not isinstance(host_info, BaseException):
             plugins, host = host_info
-            installed = next((p for p in host.get("plugins", []) if p.get("name") == _PLUGIN), {})
+            plugins_list = host.get("plugins")
+            installed = next((p for p in plugins_list if isinstance(p, dict) and p.get("name") == _PLUGIN),
+                             {}) if isinstance(plugins_list, list) else {}
             info["bridge"] = ("missing" if not installed else
                               "disabled" if not host.get("enabled") or installed.get("enabled") is False else
                               "loaded" if installed.get("loaded") else "unloaded")
@@ -339,7 +536,12 @@ async def discover(workspace: str, *, quick=False) -> dict:
                     "warning": "向 Cage 主机插件目录添加 The Hivemind。只在本机通过 Unix 套接字收发消息并保存配对，不启用插件、不代为授权。请在 Cage 中自行启用并重新加载。"
                 })
             elif info["bridge"] == "loaded":
-                info["detail"] += " 已有 Claude 对话可调用 swarm_join。"
+                info["bridgeVerified"] = _verified_bridge(plugins, host, installed)
+                if switch:
+                    info["actions"].append(switch)
+                    info["detail"] += " Desktop 消息桥需要切换到对应的共享项目。"
+                elif info["desktopProject"]["state"] == "ready":
+                    info["detail"] += " Desktop 消息桥已加载。"
             elif info["bridge"] == "unloaded":
                 info["detail"] += " 消息桥已启用，Cage 尚未加载。"
             else:
@@ -351,9 +553,146 @@ async def discover(workspace: str, *, quick=False) -> dict:
     return info
 
 
+async def _guest_login(account=None):
+    # Cage routes this global, non-interactive auth verb to the same profile
+    # as "cage claude -p". A generic "cage run ... claude" uses a different
+    # Debian profile. Do not supply a project, prompt or credential.
+    try:
+        rc, output = await _short(["claude", "auth", "status", "--json"], timeout=8)
+        data = json.loads(output)
+        if isinstance(data, dict):
+            if rc == 0 and data.get("loggedIn") is True:
+                expected, actual = (account or {}).get("email"), data.get("email")
+                if isinstance(expected,str) and expected.strip() and isinstance(actual,str) and actual.strip():
+                    if expected.strip().casefold() != actual.strip().casefold():
+                        return "conflict"
+                return "signed_in"
+            if rc in (0, 1) and data.get("loggedIn") is False:
+                return "signed_out"
+    except (CageError, OSError, ValueError, RecursionError):
+        pass
+    return "unknown"
+
+
+async def _mount_matches(root, *, timeout=20):
+    try:
+        rc, path = await _short(["run", "--here", "/bin/pwd", "-P"], cwd=root, timeout=timeout)
+    except _Transient:
+        # The kernel can keep the guest chdir blocked even after the CLI
+        # times out. Do not pile another --here behind an authorization dialog.
+        raise _MountTimeout(_MOUNT_WAIT + _FOLDER_CHECK + "再点「测试连接」。") from None
+    if rc:
+        raise _Transient("Cage 暂时无法读取共享目录，未启动推理。")
+    actual = os.fsdecode(path).rstrip("\r\n")
+    if not os.path.isabs(actual):
+        raise _Transient("Cage 未返回有效的共享目录，未启动推理。")
+    return actual == str(root)
+
+
+def _login_guidance(login, issue):
+    if login == "conflict" or login == "signed_in" and issue == _SIGNED_OUT:
+        return ("Code 登录与 Cage 默认账号的记录不一致。",
+                "先点「一键检查并修复」。若仍不一致，在 Cage 的账号管理中核对默认账号。")
+    if issue and issue != _SIGNED_OUT:
+        return issue, issue
+    if login == "signed_out":
+        return ("Cage 默认账号的 Claude Code 未登录。" if issue else
+                "Cage 默认账号显示就绪，但该账号的 Code 入口返回未登录。",
+                "在 Cage 的账号管理中打开默认账号，点「授权 Code」并完成登录。也可在 Mac 终端执行 cage login。")
+    if login != "signed_in":
+        return ("暂时无法核实 Claude Code 的登录状态。",
+                "确认 Cage 已就绪，等正在进行的登录结束，再点「一键检查并修复」。")
+    return "", ""
+
+
+async def test_connection(workspace: str, *, defer_mount=False) -> dict:
+    """Check the two Cage paths independently. No inference, setup or quota change."""
+    from .cage_presence import desktop_presence
+
+    info = await discover(workspace, quick=True, verify_code=True)
+    checks, steps = [], []
+    info.update(checks=checks, steps=steps, cageDesktop="unknown")
+    login = info.setdefault("codeLogin","unknown")
+    info.setdefault("codeStatus","unknown")
+
+    def row(label, status, detail):
+        checks.append(dict(label=label, status=status, detail=detail))
+
+    if "shared" not in info:
+        row("Cage 环境", "fail", info["detail"])
+        steps.append(info["detail"])
+        if info.get("guestReady") is False:
+            info["cageDesktop"] = "asleep"
+        elif info.get("guestReady"):
+            info["cageDesktop"] = await desktop_presence()
+            if info["cageDesktop"] == "awake":
+                row("Claude Desktop", "ok", "已唤醒。仍需启用 Cage 外网才能派工。")
+        return info
+    row("Cage 环境", "ok", "Debian 已就绪，Cage 网络已开启。")
+    root = _workspace(workspace)
+    jobs = [desktop_presence()]
+    if info["shared"] and not defer_mount:
+        jobs.append(_mount_matches(root, timeout=8))
+    desktop, *mounted = await asyncio.gather(*jobs, return_exceptions=True)
+    info["cageDesktop"] = desktop if isinstance(desktop, str) else "unknown"
+
+    if not info["shared"]:
+        row("项目挂载", "fail", "此项目尚未共享给 Cage。")
+        steps.append("在「连接 Agent」点「共享给 Cage」，核对当前目录后确认。")
+    elif not mounted or isinstance(mounted[0], _MountTimeout):
+        info.update(mounted=False, mountPending=True, available=False, sessions=[])
+        row("项目挂载", "unknown", _MOUNT_WAIT if mounted else "上次读取目录超时，等待重新测试。")
+        steps.extend((_FOLDER_CHECK, _FOLDER_SETTINGS, "若权限正常，请在 Cage 检查该项目的挂载状态。"))
+    elif mounted[0] is True:
+        info["mounted"] = True
+        row("项目挂载", "ok", "已在 Debian 核对相同的工作目录。")
+    else:
+        info.update(mounted=False, available=False, sessions=[])
+        if mounted[0] is False:
+            row("项目挂载", "fail", "Debian 的挂载路径与当前项目不一致。")
+            steps.append("在 Cage 的项目列表中核对挂载路径，选择与本工作间相同的目录。")
+        else:
+            row("项目挂载", "unknown", "Cage 已登记项目，但暂时无法读取 Debian 的挂载路径。")
+            steps.extend((_FOLDER_SETTINGS, "在 Cage 的项目列表中检查挂载状态。"))
+
+    previous_issue = info.get("authIssue", "")
+    issue, guidance = _login_guidance(login, previous_issue)
+    info["codeStatus"] = ("ready" if not issue else "conflict" if login == "conflict" or
+                          login == "signed_in" and previous_issue == _SIGNED_OUT else
+                          "signed_out" if login == "signed_out" and previous_issue in ("", _SIGNED_OUT) else "unknown")
+    if issue:
+        steps.append(guidance)
+        info.update(authIssue=issue, available=False, sessions=[])
+        info.pop("limits", None)
+        info.pop("limitAt", None)
+        info["actions"] = [item for item in info["actions"] if item["id"] != "refresh_limits"]
+        row("Claude Code", "unknown" if login == "unknown" else "fail", issue)
+    else:
+        row("Claude Code", "ok", "Cage 默认账号已登录，已核对实际派工入口。")
+    if not info["available"]:
+        info["detail"] = " ".join(r["detail"] for r in checks if r["status"] != "ok")
+
+    presence = {"awake":"已唤醒", "asleep":"未唤醒"}.get(info["cageDesktop"], "运行状态未知")
+    profile = info.get("desktopAccount")
+    account = {"ready":"默认桌面账号就绪", "signed_out":"默认桌面账号未登录"}.get(profile, "桌面账号状态未知")
+    row("Claude Desktop", "ok" if desktop == "awake" and profile == "ready" else "warn",
+        f"{presence}，{account}。与 Code 分开登录。")
+    if info.get("bridge") == "loaded":
+        row("Desktop 消息桥", "ok", "插件已加载。仅手动配对时需要调用 swarm_join。")
+    else:
+        row("Desktop 消息桥", "warn", "仅已有桌面对话需要。请在 Cage 中检查 The Hivemind 插件。")
+    if issue and login == "signed_out" and info.get("mounted") and profile == "ready":
+        info["detail"] = "Claude Desktop 已登录。无人值守派工需要单独登录 Claude Code。"
+    if steps:
+        steps.append("回到 The Hivemind，点「测试连接」复查。")
+    return info
+
+
 async def configure(workspace: str, action: str) -> str:
     """The app must confirm each change with the user before calling this."""
     root = _workspace(workspace)
+    if isinstance(action, str) and action.startswith("desktop_project_"):
+        return await activate_desktop(workspace, action)
     if action == "refresh_limits":
         if not await refresh_usage(force=True):
             return "已请求查询。Cage 尚未返回有效额度，请在工作台核对。"
@@ -509,6 +848,8 @@ class _Stream:
         self.root, self.emit, self.session = root, emit, session
         self.requested = requested
         self.result = None
+        self.completed_text = ""
+        self.initialized = False
         self.partial = False
         self.children = {}
         self.child_alias = {}
@@ -628,6 +969,8 @@ class _Stream:
             if frame.get("cwd") and Path(frame["cwd"]) != self.root:
                 raise CageError("Claude 返回的工作目录与所选目录不一致，已停止。")
             self.session = sid
+            self.initialized = True
+            self.completed_text = ""
             self.model = self._main_model(frame.get("model"))
             self.emit({"type": "activity", "text": "Claude Code 已连接"})
         elif subtype in ("task_started", "task_progress", "task_notification"):
@@ -647,34 +990,110 @@ class _Stream:
             else:
                 self._child(cid, "running", "正在执行委派", parent)
 
+    def _remember_answer(self, frame, message):
+        # The SDK can leave result.result empty even though it already emitted
+        # the completed main message. Never assemble a reply from partial tokens,
+        # an earlier narration, a tool's output or another agent.
+        if (not self.initialized or self.result or frame.get("session_id") != self.session
+                or message.get("role") != "assistant" or message.get("stop_reason") != "end_turn"):
+            return
+        content = message.get("content")
+        if not isinstance(content, list) or not content or not all(
+                isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+                for block in content):
+            return
+        text = "\n".join(block["text"] for block in content).strip()
+        if 0 < len(text) <= 120000:
+            self.completed_text = text
+
+    @staticmethod
+    def _closing_event(event):
+        # Partial streaming can append bookkeeping after the full message.
+        # Allow only empty closing markers and an unambiguous end_turn.
+        if not isinstance(event, dict):
+            return False
+        if event.get("type") in ("content_block_stop", "message_stop"):
+            return event.keys() <= {"type", "index"}
+        delta = event.get("delta")
+        return (event.get("type") == "message_delta" and event.keys() <= {"type", "delta", "usage"}
+                and isinstance(delta, dict) and delta.keys() <= {"stop_reason", "stop_sequence"}
+                and delta.get("stop_reason") == "end_turn" and delta.get("stop_sequence") is None)
+
     def feed(self, frame):
-        if not isinstance(frame, dict):
+        if not isinstance(frame, dict) or frame.get("isReplay") or frame.get("is_replay"):
             return
         kind = frame.get("type")
         parent = _safe_id(frame.get("parent_tool_use_id"))
+        # A child can report its own tools and lifecycle, never a main reply,
+        # login error or quota. A malformed parent is not evidence of a root.
+        if parent:
+            if kind not in ("assistant", "user", "system"):
+                return
+        elif (frame.get("parent_tool_use_id") not in (None, "") or frame.get("isSidechain")
+              or frame.get("is_sidechain")):
+            return
+        if self.completed_text and not parent and kind in ("assistant", "user", "stream_event"):
+            if kind != "stream_event" or frame.get("error") or not self._closing_event(frame.get("event")):
+                self.completed_text = ""
+        # Older clients omit session_id on intermediate frames. An explicit
+        # mismatch must never reach the display, model check or usage meter.
+        if kind == "result":
+            if self.result is not None:
+                raise CageError("收到多个 Claude 终态，未自动处理。")
+            if self.session and frame.get("session_id") != self.session:
+                raise CageError("Claude 终态与会话不匹配。")
+        elif (not parent and self.session and "session_id" in frame and frame["session_id"] != self.session
+              and not (kind == "system" and frame.get("subtype") == "init")):
+            return
+        if kind in ("assistant", "user"):
+            message = frame.get("message", {})
+            if not isinstance(message, dict) or message.get("role", kind) != kind:
+                return
+        error = frame.get("error")
+        if kind == "assistant":
+            error = (error or message.get("error") or frame.get("is_error")
+                     or message.get("is_error") or message.get("model") == "<synthetic>")
+        if kind in ("assistant", "result") and (error or frame.get("isApiErrorMessage")):
+            if parent:
+                return
+            # Only map typed identifiers. A synthetic assistant message may
+            # contain private diagnostics even when its content is plain text.
+            issue = {"authentication_failed": _SIGNED_OUT,
+                     "billing_error": "Claude 账号计费受限，请在 Cage 核对可用额度。",
+                     "rate_limit": "Claude 账号额度受限，请等额度恢复。",
+                     "invalid_request": "Claude 未接受这次请求，请检查输入大小和所选模型。",
+                     "server_error": "Claude 服务暂时不可用，本次未自动重发。",
+                     "max_output_tokens": "Claude 回复达到输出限制，未作为完整成果。"}
+            if not self.problem or error == "authentication_failed":
+                self.problem = issue.get(error if isinstance(error, str) else "", "Claude 报告执行错误，本次未自动重发。")
+            if kind == "assistant":
+                return
         if kind == "system":
             self._system(frame, parent)
-        elif kind == "stream_event" and not frame.get("parent_tool_use_id"):
-            event = frame.get("event") or {}
-            delta = event.get("delta") or {}
+        elif kind == "stream_event":
+            event = frame.get("event")
+            if not isinstance(event, dict):
+                return
+            delta = event.get("delta")
             if event.get("type") == "message_start" and isinstance(event.get("message"), dict):
                 self._assistant_usage(event["message"])
-            if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+            if (event.get("type") == "content_block_delta" and isinstance(delta, dict)
+                    and delta.get("type") == "text_delta"):
                 if isinstance(delta.get("text"), str) and delta["text"]:
                     self.partial = True
                     self.emit({"type": "delta", "text": clean(delta["text"], 32000)})
         elif kind in ("assistant", "user"):
-            message = frame.get("message") or {}
-            if kind == "assistant" and not frame.get("parent_tool_use_id") and not frame.get("error"):
+            if kind == "assistant" and not parent:
                 self._assistant_usage(message)
-            for block in message.get("content") or []:
+                self._remember_answer(frame, message)
+            content = message.get("content")
+            for block in content if isinstance(content, list) else ():
                 if not isinstance(block, dict):
                     continue
-                if kind == "assistant" and block.get("type") == "tool_use" and not frame.get("error"):
+                if kind == "assistant" and block.get("type") == "tool_use":
                     self._tool(block, parent)
                 elif (kind == "assistant" and block.get("type") == "text" and not self.partial
-                      and not frame.get("parent_tool_use_id") and isinstance(block.get("text"), str)
-                      and not frame.get("error")):
+                      and not parent and isinstance(block.get("text"), str)):
                     self.emit({"type": "delta", "text": clean(block["text"], 32000)})
                 elif kind == "user" and block.get("type") == "tool_result":
                     ref = _safe_id(block.get("tool_use_id"))
@@ -685,14 +1104,10 @@ class _Stream:
                         if isinstance(detail, dict) and detail.get("status") == "async_launched":
                             continue
                         self._child(ref, "error" if failed else "done", "子任务失败" if failed else "已提交结果")
-            if kind == "assistant" and not frame.get("parent_tool_use_id"):
+            if kind == "assistant" and not parent:
                 self.partial = False
         elif kind == "result":
-            if self.result is not None:
-                raise CageError("收到多个 Claude 终态，未自动处理。")
             self.result = frame
-            if self.session and frame.get("session_id") != self.session:
-                raise CageError("Claude 终态与会话不匹配。")
             if _uuid(frame.get("session_id")):
                 self.session = frame["session_id"]
             self._usage(frame)
@@ -701,7 +1116,7 @@ class _Stream:
             if meters := _rate_event(info):
                 self.limits.update(meters)
                 self._usage()
-            if info.get("status") == "rejected":
+            if info.get("status") == "rejected" and self.problem != _SIGNED_OUT:
                 self.problem = "Claude 账号额度受限，本次未自动重试。"
 
     def answer(self, rc):
@@ -709,11 +1124,69 @@ class _Stream:
         text = out.get("result")
         if out.get("permission_denials"):
             raise CageError("Claude 所需操作超出当前权限，未自动授权。请核对已有改动。")
-        if (rc != 0 or not self.session or out.get("subtype") != "success" or out.get("is_error") is not False
-                or out.get("terminal_reason") not in (None, "completed") or not isinstance(text, str)
-                or not text.strip() or out.get("stop_reason") in ("max_tokens", "refusal")):
-            raise CageError(self.problem or "Claude 未返回有效完成结果，请核对模型、会话、工作区及账号状态。")
+        if self.problem == _SIGNED_OUT:
+            raise LoginRequired(self.problem)
+        if self.problem:
+            raise CageError(self.problem)
+        if out.get("stop_reason") == "refusal":
+            raise CageError("Claude 拒绝了本次请求，未当作已完成。")
+        if out.get("stop_reason") == "max_tokens" or out.get("subtype") == "error_max_turns":
+            raise CageError("Claude 达到输出或回合上限，未收到完整成果。")
+        if rc != 0:
+            raise CageError(f"Cage 内的 Claude Code 异常退出（{rc}），未确认完成。")
+        if not out or not self.session:
+            raise CageError("Claude 连接结束，未收到可核对的主会话终态。")
+        if (out.get("subtype") != "success" or out.get("is_error") is not False
+                or out.get("terminal_reason") not in (None, "completed")
+                or out.get("stop_reason") not in (None, "end_turn", "stop_sequence") or out.get("errors")):
+            raise CageError("Claude 未正常结束本轮执行，已保留其他步骤的成果。")
+        if text is None or isinstance(text, str) and not text.strip():
+            if (self.completed_text and out.get("terminal_reason") == "completed"
+                    and out.get("stop_reason") == "end_turn"):
+                self.emit({"type":"status", "text":"已从同轮完整答复恢复结果，未重复调用 Claude。"})
+                return clean(self.completed_text, 120000).strip()
+            raise CageError("Claude 结束回执中没有正文，也没有可核对的完整答复。")
+        if not isinstance(text, str):
+            raise CageError("Claude 返回的结果格式异常，未当作已完成。")
         return clean(text, 120000).strip()
+
+
+async def _check_guest(root):
+    for attempt in range(2):
+        try:
+            status = await _agent("status")
+            _ready(status)
+            if not _enrolled(root, status):
+                raise CageError("该目录尚未与 Cage 共享。请先在设置中确认共享。")
+            if issue := _account_issue(await _agent("claude-accounts.get")):
+                raise LoginRequired(issue)
+            if not await _mount_matches(root):
+                raise CageError("无法确认 Debian 的共享路径。请在 Cage 工作台检查挂载，未启动推理。")
+            return attempt > 0
+        except _Transient:
+            if attempt:
+                raise
+            await asyncio.sleep(.25)
+
+
+async def _preflight(root):
+    # Only share an *in-flight* read of the exact same mount. Never cache a
+    # successful login or path, and never group any of the actual model calls.
+    key = asyncio.get_running_loop(), root
+    pending = _CHECKING.get(key)
+    if not pending or pending[0].done():
+        pending = _CHECKING[key] = [asyncio.create_task(_check_guest(root)), 0]
+    pending[1] += 1
+    try:
+        return await asyncio.shield(pending[0])
+    finally:
+        pending[1] -= 1
+        if not pending[1]:
+            if _CHECKING.get(key) is pending:
+                del _CHECKING[key]
+            if not pending[0].done():
+                pending[0].cancel()
+                await asyncio.gather(pending[0], return_exceptions=True)
 
 
 class Adapter:
@@ -744,7 +1217,7 @@ class Adapter:
         self._closed = True
         await self.cancel()
 
-    async def run(self, prompt: str) -> str:
+    async def run(self, prompt: str, *, images=()) -> str:
         if self._closed or self._turn:
             raise CageError("该 Claude 会话已关闭或正在执行。")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 512000:
@@ -756,23 +1229,16 @@ class Adapter:
             raise CageError("所选 Claude 会话正在执行另一个任务。")
         if self.session:
             _ACTIVE.add(key)
-        self._turn = asyncio.create_task(self._execute(prompt))
+        self._turn = asyncio.create_task(self._execute(prompt, images))
         try:
             return await self._turn
         finally:
             _ACTIVE.discard(key)
             self._turn = None
 
-    async def _execute(self, prompt):
-        status = await _agent("status")
-        _ready(status)
-        if not _enrolled(self.root, status):
-            raise CageError("该目录尚未与 Cage 共享。请先在设置中确认共享。")
-        # Non-interactive --here fails instead of falling back, repairing a
-        # mount or restarting the VM. Check the actual guest path before -p.
-        rc, guest_path = await _short(["run", "--here", "/bin/pwd", "-P"], cwd=self.root, timeout=20)
-        if rc or os.fsdecode(guest_path).rstrip("\r\n") != str(self.root):
-            raise CageError("无法确认 Debian 的共享路径。请在 Cage 工作台检查挂载，未启动推理。")
+    async def _execute(self, prompt, images=()):
+        if await _preflight(self.root):
+            self.emit({"type":"status", "text":"Cage 连接检查已自动恢复，未重复发送任务。"})
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -782,8 +1248,13 @@ class Adapter:
             raise CageError("无法启动专属 Claude Code 会话。") from None
         stream = _Stream(self.root, self.emit, self.session, self.bee.get("model") or "")
         try:
+            content = prompt
+            if images:
+                content = [{"type":"image", "source":{"type":"base64", "media_type":item["mime"],
+                                                       "data":item["data"]}} for item in images]
+                content.append({"type":"text", "text":prompt})
             request = {"type": "user", "session_id": self.session, "parent_tool_use_id": None,
-                       "message": {"role": "user", "content": prompt}}
+                       "message": {"role": "user", "content": content}}
             proc.stdin.write((json.dumps(request, ensure_ascii=False) + "\n").encode())
             await proc.stdin.drain()
             proc.stdin.close()

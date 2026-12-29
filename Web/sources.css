@@ -205,6 +205,26 @@
  color:var(--muted);
  overflow-wrap:anywhere;
 }
+.srcCage .srcRow.isSelected{
+ border-bottom:0;
+ border-radius:12px 12px 0 0;
+}
+#srcCageAutoRow{
+ display:flex;
+ align-items:center;
+ gap:12px;
+ padding:7px 12px;
+ border:1px solid color-mix(in srgb,var(--gold) 45%,var(--line));
+ border-radius:0 0 12px 12px;
+ cursor:pointer;
+ background:color-mix(in srgb,var(--honeyBg) 18%,var(--bg));
+}
+#srcCageAutoTitle{
+ color:var(--ink);
+ font-weight:600;
+ margin-right:4px;
+}
+#srcCageAutoRow:has(:disabled){cursor:default;opacity:.65}
 #srcPreview,#srcFeedbackBox{
  min-width:0;
  max-height:36vh;
@@ -224,6 +244,9 @@
 .srcTeam dt{color:var(--muted)}
 .srcTeam dd{margin:0}
 .srcTeam strong{color:var(--tone)}
+.srcMembers{display:flex;flex-wrap:wrap;column-gap:14px}
+.srcMembers [data-starter]{min-width:0}
+.srcMembers b{font-weight:550}
 .srcFeedback{
  border-radius:10px;
  padding:8px 11px;
@@ -272,6 +295,12 @@
  .srcList{gap:6px}
  .srcRow{padding:7px 10px;gap:9px}
  .srcBadge{width:28px;height:28px;border-radius:8px}
+}
+@media(min-width:700px) and (max-height:690px){
+ .modal.srcModal{width:min(656px,calc(100vw - 36px))}
+ .srcList{gap:4px}
+ .srcRow{padding-block:4px}
+ #srcCageAutoRow{padding-block:5px}
 }
 @media(max-width:560px){
  #overlay:has(.srcModal){padding:8px}

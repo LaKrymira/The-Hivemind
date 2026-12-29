@@ -96,3 +96,16 @@ npm 启动器只通过官方安装目录中的 `node.exe` 启动，不能选择 
 - PowerShell 为每次构建和验证创建独立临时目录，重用解压后的运行文件，结束后清理本次中间产物。替换正式文件时检查旧校验值，写入失败时尝试恢复原件。
 - Python `zipfile` 采用 9 级 DEFLATE 压缩。默认包保留 .NET 和 Python，可用 `-FrameworkDependent` 改为依赖系统 .NET 10 桌面运行时的轻量包。
 - WinForms 通过既有进程消息更新置顶项目窗口。WebView2 增加审批树、Router、费用及单价设置。Python 引擎负责核对版本和分工、计量，以及按当前运行时选择更新包并校验。
+
+### 2026-12-29 · 源码版的图片和默认分配
+
+- 主对话支持选图、粘贴、拖入、放大预览与删除。按 `Ctrl+Shift+A` 可选择 PNG、JPEG、WebP。每条最多 4 张，单张原图最多 16 MiB。Windows 端的收图人须为工作台管理、支持图片的 Codex。自动派工只给本轮规划者发图，独立 Router 启用时请核对其接入方式。Cage 仍仅在 Mac 上接入。
+- 构建 15 加入本机默认分配。构建 16 可在确认框点 **记为项目默认**，在当前工作间保留负责人、成员和选项。普通任务直接派工，分配菜单可单次调整或恢复每次确认。**个性化设置 → 协作与外观** 保留本机通用偏好。保存设置不会发送草稿、授权文件修改或分享前文。
+- 构建 16 可点 **测试连接** 查看所选来源和逐项接入步骤。使用 WinForms 消息白名单和 `Engine/connection.py` 汇总。Codex 核对账号和模型，不枚举其他窗口。Antigravity 通过 Google 签名的 CLI 检查 `agy login --status` 和模型列表，登录输出直接丢弃。需要登录时在 PowerShell 运行 `agy login`，完成后点 **重新测试**。本地服务检查模型列表，dsh 在已配置密钥时查询官方余额。无模型请求。
+- WebView2 在本地重编码图片。WinForms 将有限长度的 JSON 传给 Python 引擎，避免重复编码放大带图请求。构建清单加入 `Engine/attachments.py`。动态和流转记录按变化更新。
+- 用 .NET 10 SDK 在 Apple Silicon 上交叉编译 Release 和带原生测试的构建，核对界面资源及 42 个 Python 文件。此轮未在 Windows 启动应用或生成发行包，原 v1.6.0 下载不含以上改动。实机检查沿用上方两条 PowerShell 命令。
+- 同日构建 16 使用 .NET SDK 10.0.405 重新交叉编译以上两种配置，均为零警告、零错误。分别核对编译后的消息白名单、界面资源和 43 个 Python 文件。使用隔离的进程模拟 Windows 登录与模型列表，没有进行真实登录或 Windows 实机测试。
+
+- 构建 19 的共享界面在首次接入时显示岗位与客户端的对应关系，可从 **连接 Agent** 或 **测试连接** 进入 **一键检查并修复**。恢复沿用已选来源，不代为登录或提交任务。Windows 仍使用独立命令行，不提供 Claude Cage 或 Mac 的 Antigravity 桌面对话切换。
+- Reviewer 岗位说明可选用[新手体验评审](../Engine/Handbook/novice.md)。构建脚本将模板列入包内容检查。用 Python 生成 Windows 静态资源，并在离线 WebKit 模拟 Windows 界面。本轮没有在 Windows 启动应用或更新发行包。
+- 同日构建 21 在顶栏就绪数量旁提供 **一键检查并修复**。点数量旁的箭头查看连接详情，可展开说明与成员信息。沿用 WinForms 的原有消息接口，Windows 上的 Antigravity 仍走 CLI。使用 `Tools/windows_assets.py` 生成离线资源，在 WebKit 模拟 Windows 操作，未发布 Windows 安装包。

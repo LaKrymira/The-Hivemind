@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="preferences.css">
 <link rel="stylesheet" href="sources.css">
 <link rel="stylesheet" href="workspace.css">
+<link rel="stylesheet" href="images.css">
+<link rel="stylesheet" href="connection_test.css">
 </head>
 <body>
 <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs id="beeFrames"></defs></svg>
@@ -22,7 +24,10 @@
   <div class="vr"></div>
   <button id="folder" data-act="folders" title="打开工作间 · ⌘O"></button>
   <div class="spacer updateSlot"><button id="updateBadge" data-act="showUpdates" hidden></button></div>
-  <button id="links" data-act="links"></button>
+  <div class="connectionTools" role="group" aria-label="Agent 连接">
+    <button id="links" data-act="links" aria-haspopup="dialog" aria-controls="overlay" aria-expanded="false"></button>
+    <button id="repairConnections" data-act="repairLinks" aria-haspopup="dialog" aria-controls="overlay" disabled></button>
+  </div>
   <div class="vr"></div>
   <button id="metricsSwitch" data-act="metricsMenu" class="icon" aria-label="用量与额度栏设置" title="用量与额度栏设置" aria-haspopup="true" aria-controls="instruments"></button>
   <button id="quotaFloat" data-act="toggleQuota" title="显示或隐藏进度与额度悬浮窗 · ⌘⇧U" aria-label="进度与额度悬浮窗"></button>
@@ -75,9 +80,16 @@
       <div id="sendbox">
         <div id="recipient"></div>
         <div id="followUp" hidden></div>
+        <div id="imageTray" hidden>
+          <div id="imageList" role="group" aria-label="待发送的图片"></div>
+          <small id="imageScope" role="status"></small>
+        </div>
         <textarea id="prompt" rows="3" maxlength="12000" autocomplete="off" placeholder="描述目标，交给 Supervisor 分工…" aria-label="任务或消息"></textarea>
         <div class="composeFoot">
           <button id="attach" data-act="attach" class="icon" title="引用工作间中的变更文件"></button>
+          <button id="addImage" type="button" class="icon" aria-label="添加图片" title="添加图片，也可以粘贴或拖入" disabled></button>
+          <input id="imageFiles" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择图片" multiple hidden>
+          <button type="button" class="mini" id="testLinks" data-act="testLinks" title="测试当前工作间的连接，不发送草稿">测试连接</button>
           <span id="kbd">⌘ ↵ 发送</span><div class="spacer"></div>
           <button id="send" class="primary" data-act="send" aria-label="发送" title="发送 · ⌘↵"></button>
         </div>
@@ -103,5 +115,8 @@
 <script src="preferences.js"></script>
 <script src="sources.js"></script>
 <script src="drafts.js"></script>
+<script src="images.js"></script>
+<script src="connection_setup.js"></script>
+<script src="connection_test.js"></script>
 <script src="app.js"></script>
 </body></html>

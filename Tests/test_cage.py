@@ -44,6 +44,10 @@ class LocalCageFixture:
             home=Path(os.environ['SWARM_STUDIO_HOME'])
             cwd=os.getcwd()
             if args[0]=='agent':
+                if args[1:]==["call","claude-accounts.get"]:
+                    send(status='completed',data=dict(default_account='test',accounts=[
+                        dict(id='test',enabled=True,status='ready')]))
+                    sys.exit(0)
                 assert args[1:]==["call","status"]
                 send(status='completed',data={'ready':True,'vm_running':True,'network_open':True,'projects':[str(home.parent/'work 两')]})
             elif args[0]=='run':
@@ -135,7 +139,7 @@ class CageTest(LocalCageFixture, unittest.IsolatedAsyncioTestCase):
         with patch.object(cage, "_agent", return_value={**self.status, "projects": []}):
             with self.assertRaisesRegex(cage.CageError, "共享"):
                 await self.adapter().run("no share")
-        with patch.object(cage, "_agent", return_value=self.status), patch.object(cage, "_short", return_value=(0, b"/elsewhere\n")):
+        with patch.object(cage, "_agent", side_effect=self.ready_host), patch.object(cage, "_short", return_value=(0, b"/elsewhere\n")):
             with self.assertRaisesRegex(cage.CageError, "挂载"):
                 await self.adapter().run("wrong mount")
 
@@ -151,8 +155,14 @@ class CageTest(LocalCageFixture, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(cage._known(self.work))
         self.assertEqual(await bee.run("again"), "success again")
 
+    def ready_host(self, name):
+        if name == "status":
+            return self.status
+        self.assertEqual(name, "claude-accounts.get")
+        return dict(default_account="test", accounts=[dict(id="test", enabled=True, status="ready")])
+
     async def test_status_refresh_does_not_start_a_guest_process(self):
-        with patch.object(cage, "_agent", return_value=self.status), \
+        with patch.object(cage, "_agent", side_effect=self.ready_host), \
              patch.object(cage, "_host_tools", return_value=(self.path,{})), \
              patch.object(cage, "_short") as invoke:
             self.assertTrue((await cage.check_connection(str(self.work)))["available"])

@@ -599,6 +599,20 @@
  #prefPanel-local .prefCredential{justify-content:flex-start}
 }
 
+/* Machine-wide dispatch choices. Keep the current confirmation independent. */
+#prefDispatchDefaults .prefRow{align-items:center}
+#rememberDispatch{margin-right:auto}
+.prefDispatchGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}
+.prefDispatchGrid .prefField{gap:4px}
+.prefDispatchGrid :is(select,input){height:33px;padding:5px 7px;font-size:12.5px}
+.prefDispatchGrid select{cursor:pointer}
+#prefDispatchError:empty{display:none}
+#prefCallLimit[aria-invalid="true"]{border-color:var(--red)}
+@media(max-width:510px){
+ .prefDispatchGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .modalFoot:has(#rememberDispatch) button{min-width:0;padding-inline:8px}
+}
+
 /* Per-million prices. Keep each source, model and currency with its amounts. */
 #prefRoot[data-pref-tab="rates"] #prefSaveFeedback:empty,.prefRate .prefInlineError:empty{display:none}
 .prefRate{margin:0;gap:9px;scroll-margin-block:8px}

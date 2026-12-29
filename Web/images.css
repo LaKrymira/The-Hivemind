@@ -1,0 +1,33 @@
+#imageList{display:flex;align-items:center;gap:12px;padding:11px 6px 6px 2px}
+.imageCard{position:relative;min-width:0;width:clamp(46px,7vh,56px);aspect-ratio:1}
+.imageThumb{display:flex;padding:0;width:100%;height:100%;border:1px solid var(--line);background:var(--sub);color:var(--muted);cursor:zoom-in;border-radius:10px;overflow:hidden}
+.imageThumb img{width:100%;height:100%;display:block;object-fit:cover}
+.imageThumb:enabled:hover{border-color:var(--gold)}
+.imageRemove{position:absolute;right:-7px;top:-7px;width:23px;height:23px;border-radius:50%;padding:0;border:1px solid var(--line);box-shadow:var(--shadow);color:var(--ink);background:var(--bg)}
+.imageRemove:enabled:hover{background:var(--pink);color:var(--red)}
+#imageScope{display:block;color:var(--muted);overflow-wrap:anywhere;line-height:1.4}
+#overlay .imageModal{width:fit-content;background:var(--bg)}
+.imageModal #modalContent{padding:0;display:grid;place-items:center;background:var(--inset)}
+#imagePreview{display:block;max-width:min(90vw,1300px);max-height:calc(100vh - 110px);object-fit:contain}
+@media(prefers-reduced-motion:no-preference){
+ .imageCard{animation:fade .14s ease-out}
+}
+#sendbox.imageDrop{border-color:var(--gold);background:var(--wash);box-shadow:inset 0 0 0 1px var(--gold)}
+/* The detail and approval panes already scroll. Let them give the composer
+   space when a short window has to show a draft, approvals and the task bar. */
+aside:has(#composer:not([hidden]) #imageTray:not([hidden])){overflow-y:auto}
+aside:has(#imageTray:not([hidden])) #selected{flex-shrink:2;min-height:46px}
+aside:has(#imageTray:not([hidden])) #approvals{flex-shrink:1;min-height:70px}
+aside:has(#imageTray:not([hidden])) #approvals:has(.approve){min-height:88px}
+aside:has(#imageTray:not([hidden])) #inbox{min-height:48px}
+@media(max-height:655px){
+ #composer:has(#imageTray:not([hidden])) #shareHint{display:none}
+ #composer:has(#imageTray:not([hidden])) #prompt{min-height:0;height:38px;padding-block:6px 2px}
+ #composer:has(#imageTray:not([hidden])) #sendbox{padding-block:6px}
+ aside:has(#imageTray:not([hidden])) #approvals{padding-block:5px}
+ aside:has(#imageTray:not([hidden])) .approve p{padding-block:2px}
+ aside:has(#imageTray:not([hidden])) #inbox{min-height:42px}
+ #imageList{padding-block:9px 4px}
+ .imageCard{width:40px}
+}
+.sentImages{display:flex;align-items:center;gap:5px;font-size:11px;line-height:18px;margin-bottom:3px;opacity:.82}

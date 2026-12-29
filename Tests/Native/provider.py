@@ -36,9 +36,15 @@ class Adapter:
         assert bee['provider'] == __name__.split('.')[-1]
         self.bee, self.push, self.root = bee, push, root
 
-    async def run(self, prompt):
+    async def run(self, prompt, *, images=()):
         global _held
         assert 'NATIVE_TEST' in prompt
+        if 'NATIVE_TEST IMAGE' in prompt:
+            assert self.bee["provider"] == "cage" and len(images) == 4
+            assert all(item["mime"] == "image/jpeg" and 195000 < len(item["data"]) <= 400000
+                       and item["data"][:120] not in prompt for item in images)
+            return "NATIVE_IMAGE_OK"
+        assert not images
         if 'NATIVE_TEST EDIT' in prompt:
             path = Path(self.root) / 'worker-proof.txt'
             assert path.parent == Path(os.environ['SWARM_NATIVE_DIR']) / '另外一组'

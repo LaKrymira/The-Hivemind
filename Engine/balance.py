@@ -168,6 +168,18 @@ class AccountBalance:
         self._query = asyncio.create_task(self._load(self._binding))
         self._changed()
 
+    async def check_now(self):
+        """Join the balance read; never start an inference or expose the key."""
+        self.request(manual=True)
+        if self._query:
+            try:
+                await asyncio.shield(self._query)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                return {}
+        return self.public
+
     async def _load(self, binding):
         try:
             report = await self._reader(binding[1])

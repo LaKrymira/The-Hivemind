@@ -71,6 +71,8 @@ def workspace(value):
 def clean(value, maximum=5000):
     """Keep public replies readable, mask a few common secrets before retention."""
     text = str(value or "").replace("\0", "")[:maximum]
+    if "data:" in text.lower():
+        text = re.sub(r"(?i)data:image/(?:png|jpeg|webp);base64,[a-z0-9+/=]+", "[已隐藏图片数据]", text)
     text = re.sub(r"(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*[\"']?)[^\s\"'<>]{6,}", r"\1[已隐藏]", text)
     return re.sub(r"\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-zA-Z0-9_-]{15,}", "[已隐藏]", text)
 

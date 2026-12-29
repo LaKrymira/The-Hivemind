@@ -24,7 +24,7 @@ function transferRows(events){
      <small>${h(receiptText(e))}</small>`,e.id,'entry',hint)}
     ${ib('replay','start','在画布回放这一步',e.id,'play',14)}
   </div>`;
- }).join('')||empty('trace','还没有流转记录','派工、文件操作和交接会显示在这里。');
+ });
 }
 function transferInfo(id){
  const e=S.transfers.find(r=>r.id===id);if(!e)return;

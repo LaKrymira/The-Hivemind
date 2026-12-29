@@ -19,7 +19,7 @@
     <key>CFBundleShortVersionString</key>
     <string>1.6.0</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>21</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>LSMinimumSystemVersion</key>
@@ -28,6 +28,12 @@
     <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>用于打开你选择的项目、检查共享目录，并让获准的成员在项目内工作。</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>用于打开你选择的桌面项目、检查共享目录，并让获准的成员在项目内工作。</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>用于打开你选择的下载目录中的项目、检查共享目录，并让获准的成员在项目内工作。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>

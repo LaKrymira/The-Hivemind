@@ -20,10 +20,10 @@
   {
    id: 'cage',
    name: 'Claude Cage',
-   sub: 'Claude Code · 仅 Debian',
+   sub: 'Desktop / Code · 仅 Debian',
    scope: '文件工具',
    icon: 'hex',
-   desc: '只连接 Cage 里的 Claude Code，不接入本机 Claude。'
+   desc: 'Desktop 可收发消息，自动派工使用 Code。不接入本机 Claude。'
   },
   {
    id: 'dsh',
@@ -98,14 +98,26 @@
  function sourceInfo(source) {
   const item = onWindows() ? { ...source, ...WINDOWS_COPY[source.id] } : source;
   const {id} = item;
-  const live = S.providers?.[id];
+  const live = id==='cage' && !S.root ? null : S.providers?.[id];
   const hint = S.sourceHints?.[id];
   let label = '', detail = item.desc, status = '';
   if (available(id)) {
    if (live?.loading || typeof live?.available === 'boolean') {
     label = connectionLabel(live);
     status = live.loading ? 'unknown' : connectionReady(live) ? 'ready' : 'setup';
-    if (live.probe?.status==='failed') {
+    if (id==='cage' && !live.loading) {
+     const desktop = desktopState();
+     if (connectionReady(live)) {
+      label = desktop.connected ? 'Code 和 Desktop 就绪' : 'Code 就绪';
+      status = 'ready';
+     } else if (desktop.signed) {
+      label = desktop.connected ? 'Desktop 就绪' : 'Desktop 已登录';
+      status = desktop.connected ? 'ready' : 'unknown';
+     } else if (!label.startsWith('Code ')) label = 'Code ' + label;
+     const tasks = connectionReady(live) ? 'Code 已登录，可独立派工。' : codeState(live)==='ready' ?
+      'Code 已登录，项目连接待检查。' : 'Code '+codeLabel(live)+'。仅无人值守派工需要接入 Code。';
+     detail = `Desktop ${desktop.account} · ${desktop.title} · ${desktop.link}。${tasks}`;
+    } else if (live.probe?.status==='failed') {
      detail='检查本地服务地址和端口，在个性化设置中点击「测试连接」。';
     } else if (!live.loading && !live.available) {
      detail = id === 'local' ? '在个性化设置中核对本机服务地址和模型 ID，再测试连接。'
@@ -130,30 +142,48 @@
  function renderRow(item) {
   const disabled = !available(item.id);
   const checked = state.selected.has(item.id);
-  return `<label class="srcRow ${checked ? 'isSelected' : ''}" data-src-row="${item.id}" ${disabled ? 'aria-disabled="true"' : ''}>
+  const row = `<label class="srcRow ${checked ? 'isSelected' : ''}" data-src-row="${item.id}" ${disabled ? 'aria-disabled="true"' : ''}>
    <input class="srcCheckInput" type="checkbox" data-source="${item.id}" ${disabled ? 'disabled' : ''} ${checked ? 'checked' : ''} aria-labelledby="source-desc-${item.id}">
    <span class="srcCheckVisual" aria-hidden="true">${iconMarkup('check', 12)}</span>
    <span class="srcBadge ${item.id}" aria-hidden="true">${iconMarkup(item.icon, 16)}</span>
    <span class="srcInfo" id="source-desc-${item.id}">${sourceInfo(item)}</span>
   </label>`;
+  if (item.id !== 'cage' || disabled) return row;
+  return `<div class="srcCage">${row}
+   <label id="srcCageAutoRow" ${checked ? '' : 'hidden'}>
+    <span class="srcDesc"><strong id="srcCageAutoTitle">自动接入 Desktop</strong>
+     <span id="srcCageAutoHint">仅匹配并切换到 Cage 已共享的工作间。允许消息桥查看成员、收发消息，无需逐项目确认。不新增共享，不自动参与派工。${privateRoom() ? '临时协作中，接入已暂停' : '临时协作时暂停'}，可随时关闭。</span>
+    </span>
+    <span class="prefSwitch">
+     <input type="checkbox" role="switch" id="srcCageAuto" class="prefSwitchInput" aria-labelledby="srcCageAutoTitle" aria-describedby="srcCageAutoHint"
+      ${checked ? '' : 'disabled'} ${checked && S.preferences?.cageDesktopAuto===true ? 'checked' : ''}>
+     <span class="prefSwitchTrack" aria-hidden="true"><span class="prefSwitchThumb"></span></span>
+    </span>
+   </label>
+  </div>`;
  }
 
- // Only summarize the fixed starter roles. Engine/roster.py assigns sources
- // to individual workers, and existing workspaces retain their own roster.
+ // The packager uses Engine/roster.py. Existing teams are never rearranged.
+ const starterPlans = /* starter plans */{};
  function teamSummary() {
   const options = candidates();
   if (!options.length && state.selected.size) {
    return `<div class="srcFootWarn">Antigravity 不参与临时协作。请加选其他来源，或保存后在个性化设置中关闭「临时协作」。</div>`;
   }
-  const leader = options.length ? aliases[orderedSelected()[0]] : '';
+  const ordered = orderedSelected().filter(id=>options.some(item=>item.id===id));
+  const leader = options.length ? aliases[ordered[0]] : '';
+  const plan = starterPlans[ordered.join(',')];
   const tools = options.filter(item => !textSource(item.id)).map(item => aliases[item.id]);
-  const workers = options.length === 5 ? 'Bee1、Bee2' : 'Bee1';
+  const roles = [['Bee1','执行',1],['Bee2','执行',4],['Reviewer1','复核',2],['Liaison1',liaisonTask(),3]];
+  const members = plan ? roles.filter(([, ,index])=>plan[index]).map(([name,task,index])=>
+   `<span data-starter="${name}">${name} ${task} · <b>${escHtml(aliases[plan[index]])}</b></span>`
+  ).join(' ') : 'Bee1 执行 · Reviewer1 复核 · Liaison1 '+liaisonTask();
   const access = tools.length ? tools.join('、') + ' 连接后可读取项目文件。' :
    leader ? '当前团队只能处理文字。要操作文件，请加选带文件工具的来源。' :
    '选择带文件工具的来源，成员连接后才能读取项目。';
   return `<dl class="srcTeam">
-   <dt>主管</dt><dd>${leader ? `<strong>${escHtml(leader)}</strong>（Supervisor1）分工、验收并答复。` : '勾选来源后可选主控。'}派工时自动加载主控技能。</dd>
-   <dt>组员</dt><dd>${workers}（Worker）执行 · Reviewer1 复核 · Liaison1 起草</dd>
+   <dt>新工作间</dt><dd>${leader ? `<strong>${escHtml(leader)}</strong>（Supervisor1）分工、验收${supervised()?'，由主管统一答复':''}。` : '勾选来源后可选主控。'}派工时自动加载主控技能。</dd>
+   <dt>组员</dt><dd class="srcMembers">${members}</dd>
    <dt>文件工具</dt><dd>${escHtml(access)}</dd>
    <dt>写入许可</dt><dd>在「成员设置」中选能提交文件提案的 Worker。逐级审批和主管终审通过后，工作台才写入。</dd>
   </dl>`;
@@ -210,6 +240,13 @@
    row.querySelector('input').disabled=state.saving||!available(item.id);
    dom('source-desc-'+item.id, sourceInfo(item));
   }
+  const auto = $('srcCageAuto');
+  if (auto) {
+   const selected = state.selected.has('cage');
+   if (!selected) auto.checked = false;
+   auto.disabled = state.saving || !selected;
+   $('srcCageAutoRow').hidden = !selected;
+  }
   $('srcPreview').hidden=!!state.error;
   dom('srcPreview', teamSummary());
   dom('srcFeedbackBox', renderFeedback());
@@ -232,7 +269,9 @@
   state.prevBeforeSave = snapshotPreferences(typeof S === 'object' ? S?.preferences : null);
   syncSelectionUI();
   try {
-   post('setSources', { sources: orderedSelected() });
+   const packet = { sources: orderedSelected() };
+   if (state.selected.has('cage') && $('srcCageAuto')) packet.cageDesktopAuto = $('srcCageAuto').checked;
+   post('setSources', packet);
   } catch {
    sourcesResult({ok:false,detail:'暂时无法向工作台提交设置，请重试。'});
   }
@@ -240,6 +279,11 @@
 
  function onModalChange(e) {
   const input = e.target;
+  if (input?.id==='srcCageAuto' && !state.saving) {
+   state.error = '';
+   syncSelectionUI();
+   return;
+  }
   if(input?.id==='srcLeader'&&!state.saving&&state.selected.has(input.value)){
    state.lead=input.value;
    if (state.error) {
@@ -256,6 +300,7 @@
   else state.selected.delete(id);
   state.error = '';
   syncSelectionUI();
+  if (id === 'cage' && input.checked) $('srcCageAutoRow')?.scrollIntoView({block:'nearest'});
  }
 
  function onModalClick(e) {

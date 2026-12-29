@@ -124,6 +124,8 @@ class TestProgress(unittest.TestCase):
         self.assertEqual(self.project(runs=[incomplete])["tone"], "blocked")
 
     def test_failures_blockers_pause_stop_and_interrupted_approval(self):
+        self.assertEqual(self.project(runs=[batch(status="done", blocker=PRIVATE, end=500)])["stage"], "上次规划受阻")
+        self.assertEqual(self.project(runs=[batch(status="error", end=500)])["stage"], "上次执行失败")
         for r in (batch(status="error"), batch(status="done", blocker=PRIVATE),
                   batch(intent="blocked"), batch(steps=[dict(status="error")]),
                   batch(guardError=PRIVATE), batch(approval=board("blocked")),

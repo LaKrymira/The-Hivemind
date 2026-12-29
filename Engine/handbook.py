@@ -147,7 +147,7 @@ class Books:
         name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", b["name"])[:26].strip(". ") or ROLE[b["role"]]
         return folder / f"{name}--{ident}.md"
 
-    def read(self, root, bees, b=None, before=None, *, sync=False):
+    def read(self, root, bees, b=None, before=None, *, sync=False, for_editor=True):
         path = self.path(root, b)
         template = self.defaults[b["role"] if b else "Models"]
         header = profile_header(b, bees) if b else ""
@@ -180,11 +180,18 @@ class Books:
         if original is None or (sync and b and BOUNDARY in original and original not in (raw, legacy)):
             _replace(path, raw, original)
             original = raw
-        return dict(header=header, body=body, filename=path.name, revision=digest(original),
-                    limit=limit, template=template, path=str(path))
+        row = dict(header=header, body=body, filename=path.name, revision=digest(original),
+                   limit=limit, template=template, path=str(path))
+        if for_editor and not sync and b and b["role"] == "review":
+            # Optional, app-owned copy for the editor. Never merge at enrollment or dispatch.
+            try:
+                row["noviceTemplate"] = _body((TEMPLATES / "novice.md").read_text(encoding="utf8"), ROLE_LIMIT)
+            except (OSError, ValueError):
+                pass  # A missing add-on must not prevent editing the original duties.
+        return row
 
     def save(self, root, bees, b, body, revision):
-        current = self.read(root, bees, b)
+        current = self.read(root, bees, b, for_editor=False)
         check(current["revision"] == revision, "此 Markdown 已在别处修改，未覆盖。请重新打开。")
         text = _body(body, current["limit"])
         prefix = current["header"] + "\n" + BOUNDARY + "\n" if b else ""
@@ -200,7 +207,7 @@ class Books:
             self.read(root, bees, b, old.get(b["id"]), sync=True)
 
     def role(self, root, bees, b):
-        row = self.read(root, bees, b)
+        row = self.read(root, bees, b, for_editor=False)
         return clean(row["header"] + "\n" + current_text(row["body"], b["role"], self.defaults), 4500)
 
     def guide(self, root, bees):

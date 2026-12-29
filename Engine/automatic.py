@@ -2,6 +2,7 @@
 import asyncio
 
 from assistants import assist
+from attachments import PLANNING_NOTE, require_recipient
 from budget import Calls, block, limit_for
 
 from common import ROLE, check, clean, stamp, uid
@@ -9,7 +10,8 @@ from delegation import parse_plan, planning_prompt, writable
 from handbook import model_hint
 from supervisor import SKILL_NAME, report
 from workload import Workload
-from governance import Batch, can_protect, hierarchical, require_protection
+from governance import Batch, hierarchical, protected_assignment, require_protection
+from connection import check_protected
 
 
 WORK_DUTIES = {
@@ -194,7 +196,7 @@ class Automatic:
               request.get("supervisorOnly", self.supervisor_only) is self.supervisor_only,
               "协作设置已变化，请重新确认本次派工。")
 
-    def _begin_auto(self, text, request):
+    async def _begin_auto(self, text, request, *, images=(), recipient=None):
         self.no_work()
         check(isinstance(request, dict), "自动派工参数无效。")
         self.check_dispatch_policy(request)
@@ -208,6 +210,24 @@ class Automatic:
               all(isinstance(i, str) for i in ids) and owner in ids and len(ids) == len(set(ids)),
               "请确认负责人和本次可选成员。")
         rows = {i:self.member(i) for i in ids}
+        # The confirmed set is a pool, not an instruction to contact every
+        # candidate. Remove only optional, read-only leaves before planning.
+        # Never bypass a reviewer, change the leader/router, expose a new
+        # session or silently expand a confirmed roster.
+        issue = self.providers.get("cage", {}).get("authIssue")
+        skipped = {i for i,b in rows.items() if issue and b["provider"] == "cage"}
+        if skipped:
+            required_ids = {owner, *(b.get("parent") for b in rows.values())}
+            check(not (skipped & required_ids) and all(
+                rows[i]["role"] in ("worker", "liaison") and not writable(rows[i])
+                and not rows[i].get("attached") and rows[i].get("parent") in ("", None, owner)
+                for i in skipped), issue)
+            if "temporary" in request:
+                check(request["temporary"] == self.room_sessions(rows, lead)["temporary"],
+                      "会话状态刚刚变化，请重新确认本次派工。")
+            rows = {i:b for i,b in rows.items() if i not in skipped}
+            check(any(b["role"] in ("worker", "review") and i != owner for i,b in rows.items()),
+                  issue + " 没有其他可用的执行成员。")
         for i, b in rows.items():
             check(i == owner or b["role"] != "king", "Supervisor 只参与自己负责的自动派工。")
             reason = self.auto_issue(b)
@@ -218,7 +238,7 @@ class Automatic:
             check(previous and previous.get("end"), "先前任务已不在本工作间的记录中，请重新选择。")
         sessions = self.room_sessions(rows, lead)
         temporary = sessions["temporary"]
-        if "temporary" in request:
+        if "temporary" in request and not skipped:
             check(request["temporary"] == temporary, "会话状态刚刚变化，请重新确认本次派工。")
         profiles = {i:dict(model=model_hint(b, self.providers)) for i,b in rows.items()}
         for i,b in rows.items():
@@ -236,6 +256,7 @@ class Automatic:
         helper_limit = request.get("helperLimit", 0)
         check(type(helper_limit) is int and 0 <= helper_limit <= 16, "每轮允许 0 到 16 个临时子智能体。")
         planner = next((b for b in rows.values() if b["role"] == "router"), lead)
+        require_recipient(planner, images, recipient)
         router = planner["id"] if planner is not lead else ""
         routed = bool(router or helper_limit)
         supervised = self.supervisor_only or routed
@@ -243,9 +264,7 @@ class Automatic:
             require_protection(rows, lead)
         if helper_limit:
             check(any(b["role"] == "worker" for b in rows.values()), "请先选择一位 Worker 使用助手。")
-        protects = (can_protect(rows, lead) and (
-            routed or (required != "deliver" and any(writable(b) for b in rows.values())) or
-            hierarchical(rows, owner, rows)))
+        protects = protected_assignment(rows, lead, intent=required, helpers=helper_limit)
         if protects:
             for profile in profiles.values():
                 profile.pop("lastContext", None)
@@ -253,6 +272,10 @@ class Automatic:
         plan = planning_prompt(text, lead, rows, profiles=profiles, required=required, router=bool(router),
                                helper_limit=helper_limit, supervised=supervised, teamwork=teamwork,
                                call_limit=request.get("callLimit", 0))
+        if protects:
+            await check_protected(self, rows)
+        if images:
+            plan += "\n" + PLANNING_NOTE
         history = _prior(previous)
         # A separate planner is not entitled to a previous conversation unless
         # this follow-up explicitly shares the short excerpt with the team.
@@ -263,6 +286,8 @@ class Automatic:
         self.briefs = briefs
         rid = uid()
         msg = self.message("user", "flow", text, run=rid, stage="goal")
+        if images:
+            msg["imageCount"] = len(images)
         run = dict(id=rid, text=clean(text, 12000), message=msg["id"], mode="auto", leader=owner,
                    thread=(previous.get("thread") or previous["id"]) if previous else rid,
                    follow=previous["id"] if previous else "", **sessions, steps=[], plan="",
@@ -283,7 +308,9 @@ class Automatic:
         self.workload = Workload(run)
         self.state["runs"].insert(0, run)
         del self.state["runs"][24:]
-        self._start(self._automatic(run, text, lead, rows, plan, history), "flow")
+        if skipped:
+            self.record("status", f"已跳过 {len(skipped)} 位暂不可用的 Claude 成员，由其余已选成员分工。", detail=issue, run=rid)
+        self._start(self._automatic(run, text, lead, rows, plan, history, images=images), "flow")
 
     def _materials(self, parts, recipient, prompt, phase):
         if not parts:
@@ -292,7 +319,7 @@ class Automatic:
         # Match Workflow._prompt's context gate and reserved space for the header.
         return _handoff(parts, min(14000, room - 24) if room > 60 else 0)
 
-    async def _automatic(self, run, text, lead, rows, plan, history):
+    async def _automatic(self, run, text, lead, rows, plan, history, *, images=()):
         owner, rid = lead["id"], run["id"]
         planner = rows[run.get("router") or owner]
         planner_id = planner["id"]
@@ -365,9 +392,11 @@ class Automatic:
             except Exception as exc:
                 block(run)
                 reason = clean(exc, 480) or "本步未完成"
+                reported = s.get("status") == "error"
                 s.update(status="error", end=stamp(), note=reason)
                 people[ident].update(status="error", end=s["end"], note=reason)
-                self.record("error", "未完成 · " + member["name"], ident, reason)
+                if not reported:
+                    self.record("error", "未完成 · " + member["name"], ident, reason, run=rid)
             finally:
                 completed[s["id"]].set()
                 self.changed()
@@ -375,7 +404,8 @@ class Automatic:
         try:
             self.record("plan", planner["name"] + " 正在拆解任务", planner_id, text)
             prior = history if not run.get("router") or run["shareFollow"] else ""
-            raw = await self._turn(planner, plan + prior, "", phase="plan")
+            raw = await self._turn(planner, plan + prior, "", phase="plan", images=images)
+            images = ()
             try:
                 parsed = parse_plan(raw, lead, rows, required=run["requestedIntent"],
                                     supervised=run["supervised"], teamwork=run["teamwork"],
@@ -425,10 +455,13 @@ class Automatic:
                             turn=self.live(planner_id)["turn"])
                 self.changed()
                 await self._parallel(do_step(s) for s in steps)
-                failed = [f'{rows[s["member"]]["name"]} · {s["id"]} · {s["note"]}'
-                          for s in steps if s["status"] == "error"]
+                failed = {}
+                for s in steps:
+                    if s["status"] == "error":
+                        failed.setdefault(s["note"], []).append(f'{rows[s["member"]]["name"]} · {s["id"]}')
                 if failed:
-                    raise ValueError("部分步骤未完成，已保留现有成果。未自动重发。\n" + "\n".join(failed))
+                    lines = ("、".join(labels) + " · " + reason for reason, labels in failed.items())
+                    raise ValueError("部分步骤未完成，已保留现有成果。未自动重发。\n" + "\n".join(lines))
                 await self.gate.wait()
                 if self.stopping:
                     raise asyncio.CancelledError
