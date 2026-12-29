@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $output = Join-Path $root 'build\windows'
-$name = 'The-Hivemind-1.6.1-win-x64'
+$name = 'The-Hivemind-1.6.2-win-x64'
 if ($FrameworkDependent) { $name += '-framework-dependent' }
 $archive = Join-Path $output "$name.zip"
 $checkZip = Join-Path $output "$name.NativeCheck.zip"
@@ -51,7 +51,7 @@ try {
     $scratch = [IO.Directory]::CreateDirectory((Join-Path $extract 'scratch')).FullName
     $env:TEMP = $env:TMP = $env:TMPDIR = $scratch
     $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $bundle 'The Hivemind.dll'))
-    if ($assembly.Version.ToString(3) -cne '1.6.1') { throw 'Release assembly version mismatch.' }
+    if ($assembly.Version.ToString(3) -cne '1.6.2') { throw 'Release assembly version mismatch.' }
     $env:PYTHONPATH = Join-Path $root 'Engine'
     $env:HIVE_TEST_PYTHON = Join-Path $bundle 'Python\python.exe'
     $env:HIVE_TEST_ENTRY = Join-Path $bundle 'Engine\main.py'

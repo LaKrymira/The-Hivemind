@@ -6,15 +6,15 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 
 ![Router、审批树、文件交付与逐轮用量，采用离线示例数据](Docs/The-Hivemind.png)
 
-## 下载 The Hivemind 1.6.1
+## 下载 The Hivemind 1.6.2
 
 | 平台 | 安装包 | 运行条件 |
 | --- | --- | --- |
-| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
-| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen，自带 .NET |
-| Windows · x64 轻量预览版 | [下载 Windows 轻量版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/The-Hivemind-1.6.1-win-x64-framework-dependent.zip) | 同上，另需系统安装 .NET 10 Desktop Runtime x64 |
+| macOS · Apple Silicon | [下载 Mac 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.2/The-Hivemind-1.6.2-macos-arm64.zip) | macOS 14 或更新版本，Python 3.11 或更新版本 |
+| Windows · x64 预览版 | [下载 Windows 版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.2/The-Hivemind-1.6.2-win-x64.zip) | Windows 10/11 x64，Microsoft Edge WebView2 Evergreen，自带 .NET |
+| Windows · x64 轻量预览版 | [下载 Windows 轻量版](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.2/The-Hivemind-1.6.2-win-x64-framework-dependent.zip) | 同上，另需系统安装 .NET 10 Desktop Runtime x64 |
 
-[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.1) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.1/SHA256SUMS.txt) · [交付检查](Docs/Quality.md)
+[发布说明](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.2) · [SHA-256 校验文件](https://github.com/LaKrymira/The-Hivemind/releases/download/v1.6.2/SHA256SUMS.txt) · [交付检查](Docs/Quality.md)
 
 **Mac**　解压后将 `The Hivemind.app` 放入“应用程序”。应用采用本地临时签名，未经 Apple 公证。系统可能拦截下载的应用，也可按下方步骤从源码构建。
 
@@ -37,7 +37,7 @@ macOS 蜂群工作台，另提供 [Windows x64 预览版](Windows/README.md)。�
 在 Apple Silicon Mac 上准备 macOS 14 或更新版本、Xcode Command Line Tools 和 Python 3.11 或更新版本。已登录 GitHub CLI 且有仓库访问权限时，可执行以下命令。
 
 ```sh
-gh repo clone LaKrymira/The-Hivemind -- --branch v1.6.1
+gh repo clone LaKrymira/The-Hivemind -- --branch v1.6.2
 cd The-Hivemind
 ./build.sh
 open "build/The Hivemind.app"
@@ -100,7 +100,11 @@ open "build/The Hivemind.app"
 
 设置不会发送草稿。保存前可 **取消设置**。保存后，当前会话的 Antigravity 检查页可点 **撤销本次设置**，恢复原上限并重新检查。后续设置有变化时旧撤销失效，可在分配菜单调整。回到主对话后，使用同一项目默认分工点 **派工** 会直接发送。
 
-已设置项目默认时，先看面板上方的 **默认通道通过**。未加入默认分配的来源仍能单独排查。使用 Antigravity 桌面端的项目会把未使用的只读登录标为 **可选**，不要求重复登录。
+**Mac 桌面分工**　如果项目已保存普通桌面分工，检查通过后会显示 [桌面已就绪](Docs/Antigravity-Desktop.png)。这时可直接使用当前分工，无需重复登录。展开 **隔离执行 · 当前分工不需要** 可查看独立环境的检查结果。桌面端沿用原项目权限并保留对话，无法强制只读。尚未保存默认分工时，工作台会分别说明桌面和隔离通道的状态。如果仍在使用 1.6.1，升级到 1.6.2 后再检查。
+
+**为什么登录后还会提示隔离受限**　Antigravity CLI 会尝试从系统钥匙串识别有效登录。[Google 登录说明](https://antigravity.google/docs/install/?tab=cli#local-silent-keyring-sign-in) 只读任务在独立的临时目录中运行。工作台分别调用 `agy login --status` 检查两个环境，只判断返回状态。看到「本机账号已登录」时，无需反复在桌面端登录。更新 CLI 后可点 **重新测试**，查看隔离通道是否可用。
+
+**需要保留隔离时**　检查会列出触发原因，例如文件改动提案、多级审批、独立 Router 或临时助手。自动派工下，有草稿可点 **调整本次分工**，没有草稿可点 **查看项目分工**。如果本轮只需暂时排除无上下级关联的 Antigravity 只读执行者或联络员，且已选团队中仍有能接手的 Codex 或 Cage 执行者，可以点 **本次跳过 Antigravity**。核对名单、助手数和调用上限后，点 **开始派工** 才会发送。开始前可 **撤销跳过**。本次选择不改项目默认，不移除审批人、主控、Router 或有写入权限的成员。
 
 | 来源 | 核对内容及处理方式 |
 |---|---|
@@ -567,3 +571,19 @@ macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 2
 **1.6.1 · 构建 22 · 安装包与升级**　[Mac 和 Windows 安装包](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.1)包含本日的图片预览、按项目保存分工、派工前的连接检查与修复。Mac 可分别查看 Cage Desktop 和 Code 的状态。Windows 仍使用命令行接入，提供独立包和复用 .NET 的轻量包。
 
 **实现和验收**　Mac 使用 `./verify.sh` 和 `Tools/package_mac.py`，Windows 使用 [GitHub 托管运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52468776590)分别构建、解压和启动两款程序。保留旧版识别的正式标签与 ZIP 文件名，使用[旧版更新器回放](Tests/check_upgrade_path.py)和[整包检查](Tests/check_release.py)验证更新提示、包类型、SHA-256、缓存和关闭选项。[验收记录](Docs/Quality.md#161-验收记录--2026-12-29)列出平台和测试范围。1.5.2 可从提示打开发布页，1.6.0 可下载对应版本，1.5.1 及更早版本需手动升级一次。
+
+### 同日补充 · 构建 23 · Antigravity 桌面连接
+
+**更新内容**　普通桌面分工已通过检查时，显示 [桌面已就绪](Docs/Antigravity-Desktop.png)。展开「隔离执行 · 当前分工不需要」仍可查看本机和隔离环境各自的登录结果。需要隔离的任务会说明触发条件。团队满足要求时，可只为本次派工跳过 Antigravity，预览调整后的名单并撤销。任务仍需手动确认，工作台不会自动放宽文件权限。
+
+**实现方法**　连接检查和派工共用 `Engine/governance.py` 的隔离条件。`Engine/connection.py` 仅在本机登录已确认、独立环境未识别登录且桌面通道可用时，为已核实的项目分工附上修订号。界面发现分工或连接变化后要求复测。已受阻的任务单独核实隔离结果。临时调整只接受最近一分钟内的明确检查结果，并复核接手人、上下级关系、权限和预算。没有复制登录凭据或改动隔离策略。
+
+**复现与回归**　用[模拟客户端](Tests/Render/desktop_routes.py)生成工作台的真实检查回执，再让 [WebKit 回放](Tests/Render/desktop_routes.js)普通桌面、文件提案和临时助手三种分工。相同的普通桌面回执在构建 22 显示黄色限制提示，在构建 23 显示「桌面已就绪」。另外两种分工仍然要求隔离。三种窗口宽度均通过。检查过程中，模拟消息桥拦截全部派工请求。
+
+**验收范围**　Apple Silicon 执行 `./verify.sh`，937 项 Python 测试通过，6 项按平台跳过。通过 131 组 WebKit 场景和 32 项 Mac 原生检查。安装后复验 72 个包文件、签名、62 项定向测试及两种窗口下的 6 组界面场景。普通桌面连接已在 Mac 实测，隔离受阻后的调整和撤销使用模拟服务验证。[新手评审](Docs/Quality.md#新手体验评审--2026-12-29)复评 100/100，评分仅适用于模拟工作间和已有量表。本次没有在 Windows 实机运行或替换 GitHub 安装包。
+
+### 同日补充 · 1.6.2 热修复 · 构建 24
+
+**更新内容**　[1.6.2](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.2) 将构建 23 的桌面分工检查纳入 Mac 正式包。已选择桌面端的项目可直接核实当前分工，隔离诊断可以展开查看。仍需隔离时，工作台会列出触发条件，并在有合适人选时提供「本次跳过 Antigravity」。Windows 两款安装包同步更新版本，继续使用命令行客户端。
+
+**实现与复测**　Mac 使用 `./verify.sh` 和 `Tools/package_mac.py`，Windows 使用[独立的托管运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52502348077)。用 1.5.2、1.6.0 和 1.6.1 安装包内的更新器回放 8 条升级路径，分别核对更新提示、安装包类型和支持的摘要校验。详见[热修复验收记录](Docs/Quality.md#162-热修复验收记录--2026-12-29)。

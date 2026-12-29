@@ -10,7 +10,7 @@ from delegation import parse_plan, planning_prompt, writable
 from handbook import model_hint
 from supervisor import SKILL_NAME, report
 from workload import Workload
-from governance import Batch, hierarchical, protected_assignment, require_protection
+from governance import Batch, hierarchical, isolation_reasons, require_protection
 from connection import check_protected
 
 
@@ -264,16 +264,16 @@ class Automatic:
             require_protection(rows, lead)
         if helper_limit:
             check(any(b["role"] == "worker" for b in rows.values()), "请先选择一位 Worker 使用助手。")
-        protects = protected_assignment(rows, lead, intent=required, helpers=helper_limit)
-        if protects:
+        isolation = isolation_reasons(rows, lead, intent=required, helpers=helper_limit)
+        if isolation:
             for profile in profiles.values():
                 profile.pop("lastContext", None)
                 profile["sessionMode"] = "隔离临时，只读"
         plan = planning_prompt(text, lead, rows, profiles=profiles, required=required, router=bool(router),
                                helper_limit=helper_limit, supervised=supervised, teamwork=teamwork,
                                call_limit=request.get("callLimit", 0))
-        if protects:
-            await check_protected(self, rows)
+        if isolation:
+            await check_protected(self, rows, isolation)
         if images:
             plan += "\n" + PLANNING_NOTE
         history = _prior(previous)
@@ -301,7 +301,7 @@ class Automatic:
             run.update(router=router, helperLimit=helper_limit, assistants=[])
             if router:
                 run["participants"][router] = _participant(planner)
-        if protects:
+        if isolation:
             run.update(protected=True, primary="", temporary=list(rows))
         self.admission = Calls(run, rows, self.root, limit, request.get("callLimit", 0))
         self.pipeline = run

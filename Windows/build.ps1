@@ -9,7 +9,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $PSScriptRoot 'TheHivemind.csproj'
 $out = Join-Path $root 'build\windows'
-$name = 'The-Hivemind-1.6.1-win-x64'
+$name = 'The-Hivemind-1.6.2-win-x64'
 if ($FrameworkDependent) { $name += '-framework-dependent' }
 $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
 $pythonHash = '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'

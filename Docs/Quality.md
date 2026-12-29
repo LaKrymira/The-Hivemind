@@ -18,6 +18,17 @@
 
 在临时工作间用模拟服务验证派工、事件、资料隔离与错误恢复。测试不能替用户连接真实模型、设置权限或提交项目。Mac 执行 `./verify.sh`，Windows 分别构建并验证两种运行时。与发行相关的签名状态、运行器类型、未覆盖的平台和可复核的实测结果记录在 README 及对应版本的发布说明。
 
+## 1.6.2 热修复验收记录 · 2026-12-29
+
+| 检查 | 结果和复验入口 |
+| --- | --- |
+| Mac · Apple Silicon | 构建 24 通过 `./verify.sh`。937 项 Python 测试通过，6 项按平台跳过。131 组 WebKit 场景和 32 项原生检查通过。对照源码核实 72 个包文件，解压后再次验证签名并逐文件比较。 |
+| 桌面分工与隔离 | [真实引擎输出和 WebKit 回放](../Tests/Render/desktop_routes.js)覆盖 780、1100、1360 三种宽度。模拟客户端分别返回桌面可用和隔离环境未识别登录，确认普通分工、文件提案与助手任务使用各自的检查结果。测试拦截派工请求。 |
+| Windows · x64 | [Windows 2025 两款构建](https://github.com/LaKrymira/The-Hivemind/actions/runs/52502348077)分别通过 302 项 Python 测试，10 项按环境跳过。解压后的两种发行程序均通过 WebView2、内嵌 Python、启动和正常退出检查。独立包 321 个文件，轻量包 101 个文件。分别核对 GitHub Actions 产物及内部 ZIP 的 SHA-256。 |
+| 升级兼容 | [升级回放](../Tests/check_upgrade_path.py)将模拟的 GitHub 正式版元数据与 1.6.2 真实安装包配合使用。Mac 和 Windows 的 1.5.2 均提示更新，1.6.0 与 1.6.1 各三个版型均选中并校验了对应的 ZIP。[Mac 整包复测](../Tests/check_release.py)另核对重启缓存和关闭自动检查。 |
+
+本次热修复不扩展登录权限。桌面分工与隔离登录的区分适用于 macOS。Windows 继续使用命令行客户端。Mac 采用本地签名，未公证。Windows 预览包未做 Authenticode 签名。
+
 ## 1.6.1 验收记录 · 2026-12-29
 
 | 检查 | 结果和复验入口 |
@@ -60,6 +71,9 @@
 |---|---|---|
 | 首次接入 | 选项初始为空。换主管后预览同步。能指出起草人和最终答复人。预览与实际组队一致。 | [来源选择](../Tests/Render/sources.js)、[80 种组合](../Tests/test_packed_web.py) |
 | 状态与恢复 | Code 已登录、Desktop 未唤醒可同时成立。能区分账号冲突、目录待确认、桌面可用但隔离受限。检查后不会扩大既有授权。 | [登录检查](../Tests/test_cage_connectivity.py)、[恢复边界](../Tests/test_connection_repair.py) |
+| 桌面默认分工 | 四人默认、无写入、无独立 Router、临时助手为 0 时，本机登录已确认、隔离登录不可用的项目显示「桌面已就绪」。可展开核对隔离诊断。修改成员、权限、项目修订或断开桌面后，旧回执失效。本次任务若另需隔离，复测不能用普通桌面结果解除。 | [合成画面](Antigravity-Desktop.png)、[连接页](../Tests/Render/desktop_setup.js)、[受阻复测](../Tests/Render/connection_repair.js) |
+| 本次保留隔离 | 在临时助手、文件提案、Router 和多级审批场景检查受阻原因。只允许在最新隔离登录失败且团队仍能完成任务时临时跳过无依赖的只读执行者或联络员。确认前能撤销，助手、预算、审批、图片、草稿和项目默认受保护。 | [预览与撤销](../Tests/Render/first_dispatch.js)、[派工前检查](../Tests/test_connections.py) |
+| 引擎与界面联调 | 用模拟客户端执行真实的连接命令，将状态和检查结果交给 WebKit。三种窗口宽度分别回放普通桌面、文件提案和临时助手分工。检查折叠项、受阻原因、草稿与最终派工名单。发送请求由模拟环境拦截，不会到达模型。 | [生成检查结果](../Tests/Render/desktop_routes.py)、[回放与断言](../Tests/Render/desktop_routes.js) |
 | 顶栏入口 | 就绪数量旁可直接修复。箭头只打开详情。展开后仍能看到主要操作，后台刷新保留阅读位置和焦点。只发一条检查请求，不附带草稿、图片或权限变更。 | [顶栏与说明](../Tests/Render/connection_entry.js) |
 | 项目设置 | 四人默认分工遇到助手隔离登录失败。明确选择后保留四人，助手上限从 8 调到 0。撤销恢复原值并复测。其他项目、成员、模型、草稿和历史不变。拒绝过期回执和覆盖后续修改。文件提案、多级审批和独立 Router 仍按引擎判断隔离要求。 | [界面与撤销](../Tests/Render/desktop_setup.js)、[引擎与并发](../Tests/test_desktop_setup.py)、[示例](Project-Setup.png) |
 | 首单分工 | 无项目默认、临时助手上限 8。各走一次先检查和直接派工。受阻后先修复再复测，仍可回到原分工，文字与图片保留。 | [首次派工](../Tests/Render/first_dispatch.js)、[受阻复测](../Tests/Render/connection_repair.js) |

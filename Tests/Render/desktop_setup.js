@@ -98,6 +98,59 @@ try{
  check($('links').textContent.includes('隔离受限'),'writer required isolation with no assistants');
  room.bees[1].write=false;room.preferences.projectUsesIsolation=false;push();
  check(!$('links').textContent.includes('隔离受限'),'old restriction survived policy refresh');
+ const edited=draft+'已编辑';
+ const ready={...ok('gravity'),desktopReadyFor:after,isolation:{available:false,reason:'isolated_login'},
+  detail:'本项目的默认分工使用 Antigravity 桌面端，已连接，无需重复登录。',
+  members:[{name:'Liaison1',role:'liaison',status:'ok',detail:'连接已就绪'}],
+  checks:[{label:'桌面项目',status:'ok',detail:'当前目录已连接。'},
+   {label:'本机 CLI',optional:true,status:'ok',detail:'本机账号已登录。'},
+   {label:'隔离环境（可选）',optional:true,status:'warn',detail:'隔离环境未识别本机登录。'}]};
+ const scopeFold=() => q('#testResult details[data-connection-fold="isolation"]');
+ const summary=()=>$('testSummary').textContent,shown=()=>$('testResult').innerText;
+ const desktopOK=()=>q(gravity).textContent.includes('桌面已就绪')&&q(gravity+' .dot.done')&&
+  !summary().includes('隔离受限')&&summary().includes('默认分工')&&q('#testResult .testState.ok');
+ for(const action of ['#testLinks',repair]){
+  click(action);finish(next('testConnections'),ready);click(gravity);
+  check(desktopOK()&&shown().includes('无需重复登录')&&shown().includes('项目权限')&&shown().includes('保留对话')&&
+   shown().includes('无法强制只读')&&!shown().includes('未识别')&&!shown().includes('受限')&&
+   !q(desktop)&&!out.length&&box.value===edited,'saved working desktop was flagged as a failure');
+  const fold=scopeFold();
+  check(fold&&!fold.open&&fold.innerText.includes('当前分工不需要'),'optional check not clearly disclosed');
+  click('#testResult details[data-connection-fold="isolation"] summary');
+  check(fold.open&&shown().includes('未识别')&&shown().includes('本机 CLI'),'isolated status hidden');
+  push();check(scopeFold()?.open&&desktopOK(),'routine refresh reset diagnostics');
+  room.preferences.projectUsesIsolation=true;push();
+  check(!desktopOK()&&shown().includes('重新测试')&&!out.length,'required isolation inherited desktop claim');
+  room.preferences.projectUsesIsolation=false;push();
+  room.providers.gravity.available=false;push();
+  check(!desktopOK()&&shown().includes('重新测试'),'desktop disconnected with a ready receipt');
+  room.providers.gravity.available=true;push();
+  room.preferences.projectDispatch={...changed,revision:'c'.repeat(64)};push();
+  check(!desktopOK()&&!out.length&&box.value===edited,'stale saved revision marked ready');
+  dismiss();room.preferences.projectDispatch=changed;push();
+ }
+ // A different plan really does need isolation. Both entry points must
+ // go to a review sheet, never quick-send or apply the desktop override.
+ room.preferences.projectDispatch={...changed,revision:'d'.repeat(64)};
+ room.preferences.projectUsesIsolation=true;room.bees[1].write=true;push();
+ const adjust='[data-test-plan]';
+ const inspect=()=>{
+  click(repair);finish(next('testConnections'),{...blocked,desktopRevision:undefined,
+   detail:'本次派工需要隔离执行。当前分工包含文件改动提案。',steps:['在分工中改选可用成员。']});
+  check(q(adjust)&&!q(desktop)&&shown().includes('文件改动提案')&&!out.length,
+   'no direct path to review a protected project assignment');
+ };
+ inspect();
+ const button=q(adjust);
+ room.preferences.projectDispatch={...room.preferences.projectDispatch,revision:'e'.repeat(64)};push();
+ button.click();check(!q(adjust)&&ui.dialog==='connectionTest'&&!out.length,'previous assignment action was reused');
+ dismiss();inspect();click(adjust);
+ check(ui.dialog==='confirm'&&q('.autoRoster')&&q('[data-person="'+room.bees[3].id+'"]').checked&&
+  box.value===edited&&!out.length&&!q('.modalFoot [data-act="confirmed"]').hidden,'review sent or lost draft');
+ dismiss();field('');inspect();click(adjust);
+ check(ui.dialog==='confirm'&&q('.modalFoot [data-act="confirmed"]').hidden&&!out.length,
+  'settings opened without a draft can send');
+ dismiss();field(edited);room.bees[1].write=false;room.preferences.projectUsesIsolation=false;
  room.preferences.projectDispatch=null;
  const hint=show=>{
   room.providers.gravity.readonly.at=Date.now();push();

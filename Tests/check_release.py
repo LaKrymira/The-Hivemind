@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in macOS release smoke test. Run only with trusted, extracted application bundles.
 
-python3 -I -B Tests/check_release.py --old-app OLD.app --new-app NEW.app --latest 1.6.1
+python3 -I -B Tests/check_release.py --old-app OLD.app --new-app NEW.app --latest 1.6.2
 Add --offline to rehearse with a synthetic GitHub response. Live failures never fall back.
 """
 import argparse
@@ -227,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--old-app", type=Path, required=True)
     parser.add_argument("--new-app", type=Path, required=True)
-    parser.add_argument("--latest", required=True, help="Expected stable version, e.g. 1.6.1 or v1.6.1")
+    parser.add_argument("--latest", required=True, help="Expected stable version, e.g. 1.6.2 or v1.6.2")
     parser.add_argument("--offline", action="store_true", help="Simulate GitHub without opening a connection")
     args = parser.parse_args()
     try:

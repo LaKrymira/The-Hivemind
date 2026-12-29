@@ -4,7 +4,7 @@ import re
 
 from common import PROVIDER, check, clean, stamp
 from delegation import require_team
-from governance import can_protect, project_uses_isolation
+from governance import can_protect, project_isolation_reasons
 from sources import WINDOWS
 
 _STATUS = {"ok", "warn", "fail", "unknown"}
@@ -172,7 +172,7 @@ def _desktop_report(app, info, result, team):
     return result
 
 
-def _report(app, provider, info, *, protected_rows=None):
+def _report(app, provider, info, *, protected_rows=None, isolation=()):
     # Only allow descriptions of checks and the names of local members. Omit
     # account details, endpoint URLs, session titles, logs and model responses.
     ok = bool(info.get("available"))
@@ -191,8 +191,10 @@ def _report(app, provider, info, *, protected_rows=None):
             preset, lead = saved["defaults"], team[saved["leader"]]
         if protected_rows is not None:
             protected = protected_rows
-        elif personal and project_uses_isolation(saved, team):
-            protected = team
+        elif personal:
+            isolation = project_isolation_reasons(saved, team)
+            if isolation:
+                protected = team
         # Without a matching preset we can only confirm ordinary desktop
         # work. An actual protected request always overrides that assessment.
         desktop = not protected
@@ -203,8 +205,8 @@ def _report(app, provider, info, *, protected_rows=None):
         result["isolation"] = dict(available=usable, reason="ready" if usable else
                                    "isolated_login" if extra.get("reason")=="isolated_login" else "other")
         secondary = _checks(extra) or [_check("隔离执行", "ok" if usable else "fail", extra.get("detail"))]
-        if not usable:
-            rows.append(_check("适用范围", "ok", "临时子智能体、独立 Router、文件提案或多级审批可能需要隔离执行。不需要单独申请只读授权。"))
+        if not usable and desktop:
+            secondary.insert(0, _check("适用范围", "ok", "临时子智能体、独立 Router、文件提案或多级审批可能需要隔离执行。不需要单独申请只读授权。"))
         if desktop:
             if ok:
                 detail = "项目默认使用桌面端，已连接。" if personal else "桌面已连接，可用于普通派工。"
@@ -222,17 +224,18 @@ def _report(app, provider, info, *, protected_rows=None):
         elif not usable:
             steps = _steps(extra) + steps
             status = "fail"
-            detail = "本次派工需要隔离执行。" + (clean(extra.get("detail"), 180) or "隔离环境尚未就绪。")
+            need = "本次派工需要隔离执行。" + ("当前分工包含" + "、".join(isolation) + "。" if isolation else "")
+            detail = need + (clean(extra.get("detail"), 180) or "隔离环境尚未就绪。")
             if ok and extra.get("reason") == "isolated_login":
-                detail = "本次派工需要隔离执行。桌面已连接，本机 CLI 已登录，但独立临时环境无法沿用这次登录。"
+                detail = need + "桌面端已连接，隔离环境未能识别本机登录。"
+                steps = ["无需重复登录，也不需要单独申请只读授权。",
+                         "请保留隔离要求，在分工中改选可用成员，或在隔离环境恢复后重新测试。"]
                 if (personal and info.get("available") is True and extra.get("available") is False
                         and (protected_rows is None or set(protected_rows) == set(team))
                         and _desktop_compatible(app, team, lead, preset, info)):
                     result["desktopRevision"] = saved["revision"]
                     steps = ["无需重复登录。点「一键设置并复测」可为本项目关闭临时子智能体，保留现有成员。桌面端沿用原项目权限。",
                              "需要隔离派工时，请在分配设置中改选其他已就绪的成员。"]
-                elif not app.private_mode:
-                    steps.append("若只需普通派工，在分配设置中关闭独立 Router 和临时子智能体，选择无写入权限的直属成员。桌面端沿用原项目权限。")
         elif ok:
             detail = "桌面与受控派工通道均已连接。"
         else:
@@ -268,6 +271,17 @@ def _report(app, provider, info, *, protected_rows=None):
     if (status=="ok" and not (extra is not None and desktop)
             and any(c["status"] in ("fail","warn","unknown") for c in rows)):
         status="warn"
+    # A successful desktop check is scoped to a validated roster revision.
+    # Never use it as evidence about a protected send or an unknown CLI error.
+    if (extra is not None and desktop and personal and status == "ok" and protected_rows is None
+            and not app.private_mode and info.get("available") is True and not info.get("loading")
+            and extra.get("available") is False and extra.get("reason") == "isolated_login"
+            and all(_model_known(b, info, require_index=True) and not app.auto_issue(b)
+                    for b in team.values() if b["provider"] == "gravity")):
+        result["desktopReadyFor"] = saved["revision"]
+        detail = "本项目的默认分工使用 Antigravity 桌面端，已连接，无需重复登录。"
+        for item in secondary:
+            item["optional"] = True
     if not steps and status=="warn" and provider=="cage" and ok:
         steps = ["自动派工可以使用 Claude Code。仅在需要连接已有对话时，打开 Cage 内的 Desktop 并检查消息桥。"]
     if not steps and status!="ok":
@@ -287,7 +301,7 @@ class ConnectionIssue(ValueError):
         self.report = report
 
 
-async def check_protected(app, rows):
+async def check_protected(app, rows, isolation):
     """Check the channel that will actually run, before any task or paid planner turn."""
     if WINDOWS or not any(b["provider"] == "gravity" for b in rows.values()):
         return
@@ -312,7 +326,7 @@ async def check_protected(app, rows):
         app.changed(False)
     if not info.get("available") or not current.get("available") or any(
             not _model_known(b, current) for b in rows.values() if b["provider"] == "gravity"):
-        report = _report(app, "gravity", info, protected_rows=rows)
+        report = _report(app, "gravity", info, protected_rows=rows, isolation=isolation)
         report.update(status="fail")
         if info.get("available") and current.get("available"):
             report.update(detail="隔离通道无法确认所选模型。请在成员设置中核对模型或选择默认模型。")

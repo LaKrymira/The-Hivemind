@@ -267,12 +267,12 @@ internal sealed partial class MainWindow
         await CheckImagePipeAsync();
         Task<string> Run(string code) => core.ExecuteScriptAsync(code);
         await UntilAsync("assembly version before setup",
-            "!S.root && S.appUpdate?.current==='1.6.1' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
+            "!S.root && S.appUpdate?.current==='1.6.2' && S.appUpdate.automatic===true && !S.appUpdate.checkedAt");
         ActivateEngine(false);
         ActivateEngine(true);
         await Run("post('ready',{appVersion:'99.0.0'}); post('setAutoUpdate',{enabled:false})");
         await UntilAsync("trusted version and update toggle without a workspace",
-            "!S.root && S.appUpdate.current==='1.6.1' && S.appUpdate.automatic===false");
+            "!S.root && S.appUpdate.current==='1.6.2' && S.appUpdate.automatic===false");
         var updateFile = Path.Combine(dataDir, "updates.json");
         bool? SavedAutomatic() => JsonNode.Parse(File.ReadAllText(updateFile))?["automatic"]?.GetValue<bool>();
         if (SavedAutomatic() != false) throw new InvalidDataException();
@@ -308,7 +308,7 @@ internal sealed partial class MainWindow
         var edition = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll"))
             ? "win-x64" : "win-x64-framework-dependent";
         await UntilAsync("update settings reject non-boolean toggles and match the installed edition",
-            "$('prefPanel-updates')?.textContent.includes('1.6.1') && S.appUpdate.automatic===false && " +
+            "$('prefPanel-updates')?.textContent.includes('1.6.2') && S.appUpdate.automatic===false && " +
             "$('prefAutoUpdate')?.checked===false && $('prefCheckUpdate') && $('prefOpenRelease') && " +
             "S.appUpdate.download?.automatic===false && $('prefAutoDownload')?.disabled===true && " +
             $"S.appUpdate.download.edition==='{edition}'");
