@@ -563,3 +563,7 @@ macOS 的 `./verify.sh` 通过 457 项 Python 测试、52 次 WebKit 渲染和 2
 **实现与验证方法**　`Engine/governance.py` 为顶栏和连接检查提供同一套隔离条件。设置前复核当前工作间、成员、模型、审批和最新连接，若隔离已恢复则保留原分工。`Engine/connection.py` 通过原有检查通道写入项目默认，按修订号防止覆盖更新。撤销仅在匹配的本次会话有效。WebKit 使用原生可展开内容，保留阅读位置与键盘焦点，旧草稿的失败通知不会打开新任务的设置页。详见[复验清单](Docs/Quality.md#新手体验评审--2026-12-29)。
 
 **构建 21 · 验收范围**　Apple Silicon 上执行 `./verify.sh`。942 项 Python 测试中 936 项通过，6 项按平台跳过。128 组 WebKit 场景和 32 项 Mac 原生检查通过。安装后加载包内引擎运行 54 项定向测试，并在两种窗口宽度回放隔离测试引擎的检查、设置、撤销和再检查结果。新手体验复评 100/100，限合成工作间和项目量表。Windows 仅验证离线资源与模拟界面。未提交真实模型任务，也未更新公开发行包。
+
+**1.6.1 · 构建 22 · 安装包与升级**　[Mac 和 Windows 安装包](https://github.com/LaKrymira/The-Hivemind/releases/tag/v1.6.1)包含本日的图片预览、按项目保存分工、派工前的连接检查与修复。Mac 可分别查看 Cage Desktop 和 Code 的状态。Windows 仍使用命令行接入，提供独立包和复用 .NET 的轻量包。
+
+**实现和验收**　Mac 使用 `./verify.sh` 和 `Tools/package_mac.py`，Windows 使用 [GitHub 托管运行器](https://github.com/LaKrymira/The-Hivemind/actions/runs/52468776590)分别构建、解压和启动两款程序。保留旧版识别的正式标签与 ZIP 文件名，使用[旧版更新器回放](Tests/check_upgrade_path.py)和[整包检查](Tests/check_release.py)验证更新提示、包类型、SHA-256、缓存和关闭选项。[验收记录](Docs/Quality.md#161-验收记录--2026-12-29)列出平台和测试范围。1.5.2 可从提示打开发布页，1.6.0 可下载对应版本，1.5.1 及更早版本需手动升级一次。
