@@ -12,7 +12,7 @@ from workload import Workload
 from budget import block
 from metering import TurnMeter
 from history import retire_run, retire_mail, bound_messages
-from governance import Batch, guard_activity, hierarchical, protected_assignment, require_protection
+from governance import Batch, guard_activity, hierarchical, isolation_reasons, require_protection
 from connection import check_protected
 
 DUTIES = {
@@ -95,8 +95,8 @@ class Workflow(Automatic):
                 if self.supervisor_only and b["provider"] == "peer":
                     check(b["id"] in self.relay.receiving,
                           f'{b["name"]} 未在接收消息。请在原客户端开始接收，或在成员设置中取消参与。')
-            controlled = protected_assignment(rows, lead, fixed=True)
-            if controlled:
+            isolation = isolation_reasons(rows, lead, fixed=True)
+            if isolation:
                 require_protection(rows, lead)
             sessions = self.room_sessions(rows)
             previous = None
@@ -106,8 +106,8 @@ class Workflow(Automatic):
                 if flow.get("follow"):
                     previous = next((r for r in self.state["runs"] if r["id"] == flow["follow"]), None)
                     check(previous and previous.get("end"), "请重新选择要继续的任务。")
-            if controlled:
-                await check_protected(self, rows)
+            if isolation:
+                await check_protected(self, rows, isolation)
             self.briefs = self._read_briefs(rows)
             rid = uid()
             msg = self.message("user", "flow", text, run=rid, stage="goal")
@@ -120,9 +120,9 @@ class Workflow(Automatic):
                        trimInternal=self.preferences["trimInternal"], **sessions,
                        thread=(previous.get("thread") or previous["id"]) if previous else rid,
                        follow=previous["id"] if previous else "")
-            if self.supervisor_only or controlled:
+            if self.supervisor_only or isolation:
                 run.update(leader=lead["id"], supervised=True, total=len(rows)+1)
-            if controlled:
+            if isolation:
                 run.update(protected=True, primary="", temporary=list(rows))
             self.pipeline = run
             self.workload = Workload(run)

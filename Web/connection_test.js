@@ -45,12 +45,25 @@ const testLinksUI=(()=>{
  const safe=text=>h(String(text??'').replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[账号已隐藏]')
   .replace(/\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[\w-]{12,}/gi,'[已隐藏]'));
  const marker=status=>dot(colors[status])+' '+labels[status];
- const limited=row=>row?.provider==='gravity'&&stateOf(row)==='ok'&&row.isolation?.available===false;
+ const desktopDefault=row=>row?.provider==='gravity'&&stateOf(row)==='ok'&&!!row.desktopReadyFor;
+ const limited=row=>row?.provider==='gravity'&&stateOf(row)==='ok'&&row.isolation?.available===false&&!desktopDefault(row);
+ const desktopMarker=dot(colors.ok)+' 桌面已就绪';
  const desktopLimit='桌面可用 · 隔离受限';
  const routeMarker=dot(colors.warn)+' '+desktopLimit;
  const outcomes={fixed:'已修复',ok:'无需修复',manual:'需手动处理',retry:'待复测'};
  const outcome=row=>active.repair&&Object.hasOwn(outcomes,row?.repair?.status)?row.repair.status:'';
  const busy=()=>!!(S.busy||S.configuring||S.stopping||S.approvals?.length||ui.progress||S.preferences?.needsSetup);
+ // A desktop receipt describes one saved plan, never an interrupted task.
+ // Invalidate it when the live source or the saved assignment changes.
+ function staleDesktop(a){
+  const row=a.reports.get('gravity');
+  if(!desktopDefault(row))return false;
+  const plan=projectPlan();
+  return a.stopped||onWindows()||privateRoom()||!a.scope||a.scope!==S.preferences?.dispatchScope||
+   !plan||row.desktopReadyFor!==plan.revision||row.selected!==true||S.preferences.projectUsesIsolation!==false||
+   !connectionReady(S.providers.gravity)||!providerKeys().includes('gravity')||
+   !plan.members.some(id=>find(id)?.provider==='gravity');
+ }
  const desktopKey=()=>{
   const d=desktopState(),info=S.providers.cage||{};
   return JSON.stringify([d.hint,d.usable,d.relative,d.auto,d.connected,!!S.relay,privateRoom(),info.available,
@@ -83,8 +96,24 @@ const testLinksUI=(()=>{
   return sameTask(a)&&a.done&&!busy()&&!S.preferences?.needsSetup&&
    !$('testLinks').disabled&&!$('send').disabled&&!imageInput.busy()&&!!dispatchGoal();
  }
+ function canReviewPlan(a){
+  const row=a.reports.get('gravity');
+  if(!a.done||a.stopped||a.undoing||a.setup||a.error||a.root!==S.root||!a.scope||
+     a.scope!==S.preferences?.dispatchScope||!isAuto()||conversation.follow||busy()||
+     imageInput.busy()||dispatchGoal()&&$('send').disabled||!desktopSetup.blockedDefault()||
+     row?.status!=='fail'||row.selected!==true||row.isolation?.available!==false)return false;
+  const plan=projectPlan();
+  return plan?.defaults.mode==='auto'&&plan.revision===a.revision&&plan.leader===currentLead()?.id;
+ }
  function reviewOption(){
-  if(!active.stopped||active.current!=='gravity')return '';
+  if(active.current!=='gravity')return '';
+  if(active.reviewPlan){
+   const draft=!!dispatchGoal();
+   return '<div class="testDesktop"><button class="soft" type="button" data-test-plan>'+
+    (draft?'调整本次分工':'查看项目分工')+'</button><small>'+
+    (draft?'可以保留隔离要求，先核对人选。确认前不会发送。':'在分工中核对人选。保存前不会更改默认设置。')+'</small></div>';
+  }
+  if(!active.stopped)return '';
   const verified=active.rechecking&&active.reports.get('gravity')?.isolation?.available===true;
   const hint=verified?'隔离通道已通过检查。确认派工时还会核对成员和模型。':
    isAuto()?'可暂时取消勾选受阻的组员。确认前不会派工。':
@@ -100,6 +129,14 @@ const testLinksUI=(()=>{
   // Dismissal restores focus. Recheck the recipient before calling send:
   // review=true bypasses saved quick-send only for a flow, never a direct chat.
   if(!ui.dialog&&canReview(a))send(true);
+ }
+ function reviewPlan(){
+  const a=active;
+  if(!a||a.current!=='gravity'||!canReviewPlan(a))return toast('分工已变化，请重新测试。',true);
+  dismiss();
+  // send(true) always opens a review for a flow. A direct member chat
+  // would submit immediately, so revalidate the active target after focus.
+  if(!ui.dialog&&canReviewPlan(a))send(true);
  }
  // A general recheck may pass the desktop while treating a failed isolated
  // channel as optional. For the interrupted assignment isolation was required.
@@ -150,19 +187,24 @@ const testLinksUI=(()=>{
   return buttons.length?'<div class="linkButtons">'+buttons.join('')+'</div>':'';
  }
  function content(p,row,state){
-  const partial=limited(row);
+  const partial=limited(row),ready=desktopDefault(row);
   const option=p==='gravity'&&active.offer;
   const setup=p==='gravity'&&active.setup;
   const notice=p==='gravity'?desktopSetup.receipt(active,busy(),safe):'';
   const healthy=state==='ok'&&outcome(row)==='ok';
   const heading='<div class="testTitle"><strong>'+h(aliases[p])+'</strong><span class="testState '+(partial||option?'warn':state)+'">'+
-    (option?dot(colors.warn)+' 可一键设置':partial?routeMarker:healthy?dot(colors.ok)+' '+outcomes.ok:marker(state))+'</span></div>';
+    (option?dot(colors.warn)+' 可一键设置':partial?routeMarker:ready?desktopMarker:healthy?dot(colors.ok)+' '+outcomes.ok:marker(state))+'</span></div>';
   if(setup&&!active.done)return heading+notice;
   if(!row)return heading+'<p>'+(active.repair?'正在检查连接，尝试恢复已授权的通道。':'正在检查此工作间的连接。')+'可随时关闭窗口。</p>'+reviewOption();
-  const checks=list(row.checks).map(x=>{
+  const checklist=items=>items.map(x=>{
    const kind=stateOf(x);
    return '<div><dt>'+dot(colors[kind])+safe(x.label)+'</dt><dd>'+safe(x.detail||labels[kind])+'</dd></div>';
   }).join('');
+  const entries=list(row.checks);
+  const checks=checklist(ready?entries.filter(x=>!x.optional):entries);
+  const optional=ready?checklist(entries.filter(x=>x.optional)):'';
+  const diagnostics=optional?'<details class="testMembers" data-connection-fold="isolation">'+
+   connectionSummary('隔离执行 · 当前分工不需要')+'<dl>'+optional+'</dl></details>':'';
   const members=list(row.members),affected=members.filter(m=>stateOf(m)!=='ok').length;
   const people=members.map(m=>'<div><dt>'+dot(colors[stateOf(m)])+safe(m.name)+' <small>'+
    h(roles[m.role]||'')+'</small></dt><dd>'+safe(m.detail||labels[stateOf(m)])+'</dd></div>').join('');
@@ -182,13 +224,14 @@ const testLinksUI=(()=>{
   const covered=desktop&&(row.desktopOnly||state==='ok'&&connectionReady(S.providers.cage)&&codeState(S.providers.cage)==='ready');
   const detail=option?'<p>无需重复登录。临时助手的隔离环境无法沿用桌面端的登录。</p>':
    row.detail&&!covered&&(!repair||row.detail!==row.repair.detail)&&!(setup&&active.outcome==='applied')?'<p>'+safe(row.detail)+'</p>':'';
-  const scope=partial?desktopSetup.firstUseHint(row)+'<p class="testNote">桌面任务沿用项目权限并保留对话，无法强制只读。需要限制文件写入时，请在分工中改选支持隔离的其他成员。</p>':
+  const scope=ready?'<p class="testNote">桌面端沿用项目权限并保留对话，无法强制只读。</p>':
+   partial?desktopSetup.firstUseHint(row)+'<p class="testNote">桌面任务沿用项目权限并保留对话，无法强制只读。需要限制文件写入时，请在分工中改选支持隔离的其他成员。</p>':
    p==='gravity'&&list(row.checks).some(x=>/只读|受控|隔离/.test(x.label))?
    '<p class="testNote">只读限制文件写入。'+(onWindows()?'CLI 登录状态单独检查。':'桌面端与受控 CLI 分开检查登录状态。')+'</p>':'';
   const hints=option?'<p class="testNote">需要隔离执行？保留当前设置，在分工中改选其他已就绪的成员。</p>':
    steps(p,list(row.steps).filter(t=>!row.desktopRevision||!String(t).includes('一键设置并复测')));
   return heading+notice+receipt+inclusion+detail+(option?desktopSetup.offer(busy()):'')+reviewOption()+desktop+hints+actions(row)+
-   scope+(checks?'<dl>'+checks+'</dl>':'')+group;
+   scope+(checks?'<dl>'+checks+'</dl>':'')+group+diagnostics;
  }
  function repairSummary(rows){
   if(active.offer)rows=rows.filter(row=>row.provider!=='gravity');
@@ -197,15 +240,21 @@ const testLinksUI=(()=>{
   const retry=rows.filter(row=>outcome(row)==='retry'||outcome(row)!=='manual'&&stateOf(row)!=='ok').length;
   return [active.offer&&'1 项可一键设置',fixed&&'已修复 '+fixed+' 项',manual&&manual+' 项需手动处理',retry&&retry+' 项待复测',
    rows.some(limited)&&'Antigravity '+desktopLimit].filter(Boolean).join(' · ')||
-   (rows.every(row=>outcome(row)==='ok')?'连接正常，无需修复':'检查完成');
+   (rows.every(row=>outcome(row)==='ok')?(rows.some(desktopDefault)?'默认分工连接正常，无需修复':'连接正常，无需修复'):'检查完成');
  }
  function render(){
   const a=active;
+  if(staleDesktop(a)){
+   const detail='项目分工或桌面连接已变化，请重新测试。';
+   a.reports.set('gravity',{provider:'gravity',status:'unknown',detail,repair:{status:'retry',detail}});
+  }
   a.offer=desktopSetup.eligible(a,a.reports.get('gravity'));
   a.canUndo=!!desktopSetup.current();
   a.reviewable=canReview(a);
+  a.reviewPlan=canReviewPlan(a);
   const kind=p=>p==='cage'&&a.changedDesktop?'unknown':a.reports.has(p)?stateOf(a.reports.get(p)):'pending';
   const desktopOnly=limited(a.reports.get('gravity'));
+  const readyDesktop=desktopDefault(a.reports.get('gravity'));
   const tabs=[...$('testSources').children];
   if(!a.chosen){
    const selected=p=>a.reports.get(p)?.selected;
@@ -213,7 +262,7 @@ const testLinksUI=(()=>{
    const changed=a.providers.filter(p=>outcome(a.reports.get(p))==='fixed');
    const needs=a.providers.filter(p=>['manual','retry'].includes(outcome(a.reports.get(p))));
    const issues=a.providers.filter(p=>['fail','warn','unknown'].includes(kind(p)));
-   const choices=[a.offer?['gravity']:[],needs.filter(selected),group,needs,issues,changed,desktopOnly?['gravity']:[],a.providers].find(g=>g.length);
+   const choices=[a.offer?['gravity']:[],needs.filter(selected),group,needs,issues,changed,desktopOnly||readyDesktop?['gravity']:[],a.providers].find(g=>g.length);
    const priority=severity.find(status=>choices.some(p=>kind(p)===status));
    a.current=choices.find(p=>kind(p)===priority);
   }
@@ -222,12 +271,13 @@ const testLinksUI=(()=>{
    const reveal=on&&el.getAttribute('aria-selected')!=='true';
    el.tabIndex=on?0:-1;el.setAttribute('aria-selected',String(on));
    const repair=p==='cage'&&a.changedDesktop?'':outcome(a.reports.get(p));
-   const partial=p==='gravity'&&desktopOnly,offer=p==='gravity'&&a.offer;
-   if(el.dataset.level!==level||el.dataset.outcome!==repair||el.dataset.partial!==String(partial)||el.dataset.offer!==String(offer)){
+   const partial=p==='gravity'&&desktopOnly,ready=p==='gravity'&&readyDesktop,offer=p==='gravity'&&a.offer;
+   if(el.dataset.level!==level||el.dataset.outcome!==repair||el.dataset.partial!==String(partial)||el.dataset.offer!==String(offer)||el.dataset.ready!==String(ready)){
+    el.dataset.ready=String(ready);
     el.dataset.offer=String(offer);
     el.dataset.partial=String(partial);
     el.dataset.level=level;el.dataset.outcome=repair;
-    el.querySelector('small').innerHTML=offer?dot(colors.warn)+' 可一键设置':partial?routeMarker:repair&&repair!=='ok'?dot(colors[level])+' '+outcomes[repair]:marker(level);
+    el.querySelector('small').innerHTML=offer?dot(colors.warn)+' 可一键设置':partial?routeMarker:ready?desktopMarker:repair&&repair!=='ok'?dot(colors[level])+' '+outcomes[repair]:marker(level);
    }
    if(reveal)el.scrollIntoView({block:'nearest'});
   }
@@ -241,7 +291,7 @@ const testLinksUI=(()=>{
   const summary=a.error?incomplete:a.setup?desktopSetup.summary(a):!a.done?(a.repair?'检查与修复中 ':'已检查 ')+a.reports.size+' / '+a.providers.length:
    a.changedDesktop?'Cage 连接状态已变化':a.repair?repairSummary([...a.reports.values()]):
    a.offer?(a.stopped?'未派工 · 已保留草稿 · ':'')+'本项目可一键设置':a.rechecking?recheck:a.stopped?'未派工 · 已保留草稿':relevant.length&&attention&&relevant.every(p=>kind(p)==='ok'&&a.reports.get(p)?.selected)?'默认通道通过 · 其他接入需注意':
-   attention?attention+' 项需注意':desktopOnly?'Antigravity '+desktopLimit:'全部检查通过';
+   attention?attention+' 项需注意':desktopOnly?'Antigravity '+desktopLimit:readyDesktop?'默认分工连接通过':'全部检查通过';
   $('testSummary').textContent=summary+(a.rechecking&&!summary.includes('未派工')?' · 未派工':'')+(a.done&&at(a.at)?' · '+at(a.at):'');
   const panel=$('testResult'),p=a.current;
   panel.setAttribute('aria-labelledby','testTab-'+p);
@@ -311,6 +361,7 @@ const testLinksUI=(()=>{
   $('testResult').onclick=e=>{
    if(!e.currentTarget.isConnected||!active||ui.dialog!=='connectionTest')return;
    active.chosen=true;
+   if(e.target.closest('[data-test-plan]'))return reviewPlan();
    if(e.target.closest('[data-test-review]'))return review();
    if(e.target.closest('[data-test-desktop]'))return chooseDesktop();
    if(e.target.closest('[data-undo-desktop]'))return undoDesktop();
@@ -348,7 +399,8 @@ const testLinksUI=(()=>{
   const a=active;
   if(!a||a.root!==S.root)return;
   if(a.stopped&&!sameTask(a))return dismiss();
-  const changed=a.offer!==desktopSetup.eligible(a,a.reports.get('gravity'))||a.canUndo!==!!desktopSetup.current();
+  const changed=staleDesktop(a)||a.reviewPlan!==canReviewPlan(a)||
+   a.offer!==desktopSetup.eligible(a,a.reports.get('gravity'))||a.canUndo!==!!desktopSetup.current();
   if(!a.desktop||a.error){
    if(changed||a.busy!==busy()||a.reviewable!==canReview(a))render();
    return;

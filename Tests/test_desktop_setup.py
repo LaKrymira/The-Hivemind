@@ -55,6 +55,33 @@ class DesktopSetup(unittest.IsolatedAsyncioTestCase):
     def gravity_report(self, packet):
         return next(r for r in packet["reports"] if r["provider"] == "gravity")
 
+    async def test_four_member_desktop_health_belongs_only_to_the_checked_project_plan(self):
+        # The global helper limit is unrelated to a saved project with no
+        # helpers or Router member, even with the router preference enabled.
+        self.app.member(self.worker).update(provider="codex", model="")
+        self.app.member(self.review).update(provider="cage", model="", enabled=True)
+        self.app.save_project_dispatch(self.options(helperLimit=0, router=True) |
+                                       dict(members=[self.king, self.worker, self.review, self.liaison]))
+        before = deepcopy(self.app.state)
+        for repair in (False, True):
+            token = "desktop-" + str(repair)
+            await self.command("testConnections", token=token, **({"repair": True} if repair else {}))
+            report = self.gravity_report(await self.finish(token))
+            self.assertEqual(report["status"], "ok")
+            self.assertEqual(report.get("desktopReadyFor"), self.plan()["revision"])
+            self.assertNotIn("desktopRevision", report)
+            self.assertIn("默认分工", report["detail"])
+            self.assertIn("无需重复登录", report["detail"])
+            self.assertNotIn("暂不可用", report["detail"])
+            self.assertEqual(report["isolation"], dict(available=False, reason="isolated_login"))
+            self.assertTrue(any("可选" in c["label"] for c in report["checks"]))
+            if repair:
+                self.assertEqual(report["repair"]["status"], "ok")
+        self.assertEqual(before, self.app.state)
+        self.gravity.probe_readonly.return_value = dict(available=False, reason="unknown_login")
+        await self.command("testConnections", token="uncertain")
+        self.assertNotIn("desktopReadyFor", self.gravity_report(await self.finish("uncertain")))
+
     async def test_one_authorized_save_then_report_then_conditional_undo(self):
         before = deepcopy(self.app.state)
         await self.command("testConnections", token="ordinary", repair=True)
@@ -152,6 +179,16 @@ class DesktopSetup(unittest.IsolatedAsyncioTestCase):
                 report = self.gravity_report(await self.finish(token))
                 self.assertEqual(report["status"], "fail" if required else "ok")
                 self.assertNotIn("desktopRevision", report)
+                if required:
+                    self.assertNotIn("desktopReadyFor", report)
+                    cause = ("文件改动提案" if values.get("write") else
+                             "多级审批" if values.get("parent") else "独立 Router")
+                    self.assertIn(cause, report["detail"])
+                    self.assertNotIn("临时助手", report["detail"])
+                    self.assertNotIn("关闭独立 Router", str(report["steps"]))
+                    self.assertIn("改选", str(report["steps"]))
+                else:
+                    self.assertEqual(report.get("desktopReadyFor"), self.plan()["revision"])
 
     async def test_no_grant_for_incompatible_or_unknown_routes(self):
         member = self.app.member(self.worker)

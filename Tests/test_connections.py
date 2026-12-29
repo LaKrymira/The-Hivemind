@@ -123,6 +123,9 @@ class ConnectionButton(unittest.IsolatedAsyncioTestCase):
         report=err.exception.report
         self.assertEqual(report["status"],"fail")
         self.assertIn("本次派工需要隔离执行",report["detail"])
+        self.assertIn("临时助手",report["detail"])
+        self.assertNotIn("独立 Router",report["detail"])
+        self.assertNotIn("desktopReadyFor",report)
         self.assertNotIn("desktopRevision",report)
         self.assertEqual(self.app.state,before)
         self.assertTrue(self.turns.empty())
@@ -132,11 +135,15 @@ class ConnectionButton(unittest.IsolatedAsyncioTestCase):
         self.app.member(self.worker)["write"]=True
         report=(await self.probe())["gravity"]
         self.assertNotIn("desktopRevision",report)
-        with self.assertRaisesRegex(ValueError,"测试连接"):
+        with self.assertRaisesRegex(ValueError,"测试连接") as isolated:
             await self.command("send",target="flow",text="no plan",delegate=params)
+        self.assertIn("文件改动提案",isolated.exception.report["detail"])
+        self.assertIn("临时助手",isolated.exception.report["detail"])
         self.assertTrue(self.turns.empty())
-        with self.assertRaisesRegex(ValueError,"测试连接"):
+        with self.assertRaisesRegex(ValueError,"测试连接") as fixed:
             await self.command("send",target="flow",text="fixed pipeline")
+        self.assertIn("文件改动提案",fixed.exception.report["detail"])
+        self.assertNotIn("临时助手",fixed.exception.report["detail"])
         self.assertTrue(self.turns.empty())
 
     async def test_model_mismatch_prevents_planner_and_does_not_split_team(self):
@@ -190,6 +197,7 @@ class ConnectionButton(unittest.IsolatedAsyncioTestCase):
         self.assertIs(unused["selected"],False)
         for report in (stale,unused):
             self.assertEqual(report["status"],"ok")
+            self.assertNotIn("desktopReadyFor",report)
             self.assertIn("普通派工",report["detail"])
             self.assertNotIn("fail",[c["status"] for c in report["checks"]])
             self.assertNotIn("desktopRevision",report)

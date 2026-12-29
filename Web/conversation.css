@@ -171,11 +171,14 @@
  color:var(--muted);overflow-wrap:anywhere
 }
 #dispatchIsolation.attention{background:var(--wash);border-color:color-mix(in srgb,var(--gold) 28%,var(--hair))}
-#dispatchIsolation.desktopOnce:not([hidden])~.projectPlanHint{display:none}
+#dispatchIsolation:is(.desktopOnce,.skipOnce):not([hidden])~.projectPlanHint{display:none}
 #dispatchIsolation strong{color:var(--ink);font-size:12.5px;font-weight:610}
 #dispatchIsolation p:not(:empty){margin-top:4px}
 #dispatchRouteCheck{color:var(--ink)}
-#dispatchDesktopOnce{justify-self:start;font-size:12px;padding:5px 9px;color:var(--tone)}
+#dispatchIsolation .dispatchAction{display:flex;align-items:center;gap:10px}
+#dispatchIsolation .dispatchAction button{flex:none;font-size:12px;padding:5px 9px;color:var(--tone)}
+#dispatchIsolation #dispatchSkipOnce{color:var(--ink);background:var(--bg);font-weight:610}
+#dispatchIsolation .dispatchAction:not([hidden])+.dispatchAction{border-top:1px solid var(--hair);padding-top:7px}
 .routingSheet{display:grid;gap:6px;border-top:1px solid var(--hair);padding-top:9px;overflow-wrap:anywhere}
 .routeChoice,.routeChoice label{display:flex;align-items:center;gap:7px;min-width:0}
 .routeChoice{font-size:12px;color:var(--muted)}

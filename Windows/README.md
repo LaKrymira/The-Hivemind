@@ -1,11 +1,11 @@
-# The Hivemind 1.6.1 · Windows x64 预览版
+# The Hivemind 1.6.2 · Windows x64 预览版
 
 目标环境为 Windows 10/11 x64。两个版本都内含嵌入式 Python，按需下载其中一个即可。
 
 | 安装条件 | 推荐下载 |
 | --- | --- |
-| 不确定是否装过 .NET，或希望自带运行库 | `The-Hivemind-1.6.1-win-x64.zip`（默认独立包） |
-| 已安装 [.NET 10 桌面运行时（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0) | `The-Hivemind-1.6.1-win-x64-framework-dependent.zip`（轻量包，使用系统运行库） |
+| 不确定是否装过 .NET，或希望自带运行库 | `The-Hivemind-1.6.2-win-x64.zip`（默认独立包） |
+| 已安装 [.NET 10 桌面运行时（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0) | `The-Hivemind-1.6.2-win-x64-framework-dependent.zip`（轻量包，使用系统运行库） |
 
 两个版本都需要系统已安装 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。包内没有模型、账号、密钥、Node.js 或 Agent 客户端。此预览版未进行 Authenticode 签名，请从可信来源下载并核对校验值。
 
@@ -19,7 +19,7 @@
 
 ```powershell
 # 使用轻量包时，把下一行改为上表中的轻量包文件名。
-$zip = 'The-Hivemind-1.6.1-win-x64.zip'
+$zip = 'The-Hivemind-1.6.2-win-x64.zip'
 $checksums = if (Test-Path -LiteralPath "$zip.sha256") { "$zip.sha256" } else { 'SHA256SUMS.txt' }
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ((Get-Content -LiteralPath $checksums) -contains "$hash  $zip") {
@@ -109,3 +109,8 @@ npm 启动器只通过官方安装目录中的 `node.exe` 启动，不能选择 
 - 构建 19 的共享界面在首次接入时显示岗位与客户端的对应关系，可从 **连接 Agent** 或 **测试连接** 进入 **一键检查并修复**。恢复沿用已选来源，不代为登录或提交任务。Windows 仍使用独立命令行，不提供 Claude Cage 或 Mac 的 Antigravity 桌面对话切换。
 - Reviewer 岗位说明可选用[新手体验评审](../Engine/Handbook/novice.md)。构建脚本将模板列入包内容检查。用 Python 生成 Windows 静态资源，并在离线 WebKit 模拟 Windows 界面。本轮没有在 Windows 启动应用或更新发行包。
 - 同日构建 21 在顶栏就绪数量旁提供 **一键检查并修复**。点数量旁的箭头查看连接详情，可展开说明与成员信息。沿用 WinForms 的原有消息接口，Windows 上的 Antigravity 仍走 CLI。使用 `Tools/windows_assets.py` 生成离线资源，在 WebKit 模拟 Windows 操作，未发布 Windows 安装包。
+
+### 2026-12-29 · 1.6.2
+
+- Windows x64 独立包和轻量包同步更新至 1.6.2。WinForms 从程序集读取版本号，PowerShell 构建脚本与 WebView2 测试分别核对包名和更新提示，确保两种安装方式各自匹配对应的 ZIP。
+- 本次 Antigravity 热修复仅调整 macOS 的桌面连接状态提示。Windows 仍通过独立的 `agy.exe` 执行任务，不支持绑定或切换到桌面对话。

@@ -26,7 +26,7 @@ class FirstTask(unittest.IsolatedAsyncioTestCase):
         sent = []
         app = Studio(sent.append, store, interactive=True)
         self.addAsyncCleanup(app.close)
-        await app.command("ready", dict(appVersion="1.6.1", updatesOffline=True))
+        await app.command("ready", dict(appVersion="1.6.2", updatesOffline=True))
         self.assertTrue(app.needs_setup and not app.bees and not app.providers)
         self.assertEqual(app.snapshot()["sourceHints"]["local"]["status"], "setup")
         await app.command("setSources", dict(sources=["local"]))

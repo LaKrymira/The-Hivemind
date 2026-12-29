@@ -60,23 +60,32 @@ def hierarchical(rows, supervisor, owners):
     return any(rows[i].get("parent") not in ("", None, supervisor) for i in owners)
 
 
-def protected_assignment(rows, lead, *, intent="", helpers=0, fixed=False):
-    """Choose the same execution channel for connection checks and the planner."""
+def isolation_reasons(rows, lead, *, intent="", helpers=0, fixed=False):
+    """A nonempty result selects the protected channel, including at preflight."""
     writers = any(writable(b) for b in rows.values())
     if fixed:
-        return writers
-    routed = bool(helpers or any(b["role"] == "router" for b in rows.values()))
-    return can_protect(rows, lead) and (routed or (intent != "deliver" and writers)
-                                        or hierarchical(rows, lead["id"], rows))
+        return ("文件改动提案",) if writers else ()
+    if not can_protect(rows, lead):
+        return ()
+    return tuple(label for label, active in (
+        ("文件改动提案", intent != "deliver" and writers),
+        ("多级审批", hierarchical(rows, lead["id"], rows)),
+        ("独立 Router", any(b["role"] == "router" for b in rows.values())),
+        ("临时助手", helpers),
+    ) if active)
+
+
+def project_isolation_reasons(plan, team):
+    """Evaluate a validated, saved roster for the header and connection checks."""
+    if not plan or not plan.get("valid") or set(team) != set(plan["members"]) or plan["leader"] not in team:
+        return ()
+    defaults = plan["defaults"]
+    return isolation_reasons(team, team[plan["leader"]], intent=defaults["intent"],
+                             helpers=defaults["helperLimit"], fixed=defaults["mode"] == "full")
 
 
 def project_uses_isolation(plan, team):
-    """Evaluate a validated, saved roster for the header and connection checks."""
-    if not plan or not plan.get("valid") or set(team) != set(plan["members"]) or plan["leader"] not in team:
-        return False
-    defaults = plan["defaults"]
-    return protected_assignment(team, team[plan["leader"]], intent=defaults["intent"],
-                                helpers=defaults["helperLimit"], fixed=defaults["mode"] == "full")
+    return bool(project_isolation_reasons(plan, team))
 
 
 def guard_activity(run, reason):

@@ -809,10 +809,47 @@ function gravityRouteNotice(){
    <div aria-live="polite">
     <strong id="dispatchRouteTitle"></strong>
     <div id="dispatchRoles"></div>
-    <p id="dispatchRouteCheck"></p><p id="dispatchRouteScope"></p>
+    <p id="dispatchRouteCheck"></p>
    </div>
-   <button type="button" class="soft" id="dispatchDesktopOnce" aria-describedby="dispatchRouteScope" hidden></button>
+   <div class="dispatchAction" id="dispatchSkipRow" hidden>
+    <button type="button" class="soft" id="dispatchSkipOnce" aria-describedby="dispatchSkipHint"></button>
+    <span id="dispatchSkipHint"></span>
+   </div>
+   <div class="dispatchAction" id="dispatchDesktopRow">
+    <button type="button" class="soft" id="dispatchDesktopOnce" aria-describedby="dispatchRouteScope" hidden></button>
+    <span id="dispatchRouteScope"></span>
+   </div>
   </section>`;
+}
+function dispatchIsolationReason(selected,intent,helperLimit){
+ if(selected[0]?.role!=='king'||selected.some(b=>!b||b.attached||b.provider==='peer'))return '';
+ return intent!=='deliver'&&selected.some(canPropose)?'文件提案':
+  selected.some(b=>b.parent&&b.parent!==selected[0].id)?'多级审批':
+  selected.some(b=>b.role==='router')?'独立 Router':helperLimit?'临时助手':'';
+}
+function dispatchIsolationCheck(probe,now){
+ const age=now-probe?.at;
+ const recent=Number.isSafeInteger(probe?.at)&&age>=0&&age<60000;
+ const failed=recent&&probe.available===false;
+ return {failed,login:failed&&probe.reason==='isolated_login',passed:recent&&probe.available===true};
+}
+// A single action can remove only unrelated, read-only leaves. Fail closed if
+// even one of the selected Antigravity members is essential to this workflow.
+function gravitySkipCandidates(selected,bees,children){
+ const omitted=selected.filter(b=>b.provider==='gravity');
+ if(!omitted.length||omitted.some(b=>!['liaison','worker'].includes(b.role)||b.write!==false||b.parent!==''||
+   bees.some(c=>c.parent===b.id)||children.some(c=>c.owner===b.id||c.parent===b.id)))return null;
+ const kept=selected.filter(b=>b.provider!=='gravity');
+ if(!kept.some(b=>b.role==='worker'&&['codex','cage'].includes(b.provider))||kept[0].parent)return null;
+ const parents=new Map(kept.map(b=>[b.id,b]));
+ for(const b of kept){
+  let node=b,depth=0;
+  while(node.parent){
+   node=parents.get(node.parent);
+   if(!node||++depth>4||node.role==='router')return null;
+  }
+ }
+ return {omitted,kept};
 }
 function dispatchRoles(selected){
  const labels={king:supervised()?'主管答复':'主管',router:'分工',worker:'执行',review:'复核',liaison:liaisonTask()};
@@ -848,7 +885,7 @@ function confirmDispatch(dispatch,review=false){
  const remembered=previous?.defaults?.mode==='auto'&&Array.isArray(previous.members)?previous.members:null;
  const selectedByDefault=b=>b===owner||(!issue(b)&&(!remembered||remembered.includes(b.id)));
  const unavailableShared=preset.teamwork==='shared'&&(!scope.supervisorOnly||!canShare);
- let intent,teamwork,helperLimit=0,requestedLimit=preset.helperLimit,desktopOnce=null;
+ let intent,teamwork,helperLimit=0,requestedLimit=preset.helperLimit,desktopOnce=null,skipOnce=null;
  const usableWorker=b=>b?.role==='worker'&&!issue(b);
  // Use the same admission rules on input and again at the moment of sending.
  const checkTeam=(selected,managed)=>{
@@ -909,6 +946,7 @@ function confirmDispatch(dispatch,review=false){
    // A fresh snapshot can arrive after the last change event. Do not silently
    // enlarge the model budget or switch to an external session at confirmation.
    const managed=helperLimit>0||selected.some(b=>b?.role==='router');
+   if(skipOnce&&!validSkip())return toast('检查结果或分工已变化，请重新确认本次派工。',true);
    if(changedTeam(selected)||desktopOnce!==null&&!desktopAllowed(selected)||
       !helperChoices.includes(helperLimit)||managed&&routingIssue(selected)||helperLimit&&!selected.some(usableWorker))
     return toast('可用成员或会话已变更，请重新确认派工。',true);
@@ -931,6 +969,37 @@ function confirmDispatch(dispatch,review=false){
   return !original||['role','provider','model','parent','attached','write'].some(field=>b[field]!==original[field]);
  });
  const route=$('dispatchIsolation'),switchRoute=$('dispatchDesktopOnce'),dispatchScope=S.preferences?.dispatchScope;
+ const skip=$('dispatchSkipOnce'),accept=$('overlay').querySelector('[data-act="confirmed"]');
+ const goal=dispatchGoal(),address=drafts.address(),version=imageInput.version(),revision=previous?.revision;
+ const currentCheck=()=>dispatchIsolationCheck(S.providers.gravity?.readonly,Date.now());
+ const currentTeam=team=>!onWindows()&&isAuto()&&currentLead()?.id===owner.id&&root===S.root&&!privateRoom()&&
+  !scope.privateMode&&scope.supervisorOnly===supervised()&&dispatchScope&&dispatchScope===S.preferences?.dispatchScope&&
+  revision===S.preferences?.projectDispatch?.revision&&!S.busy&&!S.swarming&&!S.configuring&&!S.stopping&&!ui.progress&&
+  !S.approvals?.length&&!S.runs.some(liveRun)&&!conversation.follow&&!follow&&
+  goal&&goal===dispatchGoal()&&address===drafts.address()&&version===imageInput.version()&&!imageInput.busy()&&
+  !changedTeam(team);
+ const skipOption=(team,undo=false)=>{
+  if(desktopOnce!==null||!undo&&!currentCheck().login||!currentTeam(team)||
+     !dispatchIsolationReason(team,intent,helperLimit)||readCallLimit(callInput)===null)return null;
+  const sources=providerKeys();
+  if(team.some(b=>{
+   const info=S.providers[b.provider];
+   return b.enabled!==true||b.attached!==false||!sources.includes(b.provider)||info?.available!==true||
+    !connectionReady(info)||info.refreshing||info.authIssue||
+    b.provider==='cage'&&codeState(info)!=='ready'||b.model&&!info.models?.some(m=>m.id===b.model);
+  }))return null;
+  const option=gravitySkipCandidates(team,S.bees,S.children);
+  if(!option||proposalIssue(option.kept)||!dispatchIsolationReason(option.kept,intent,helperLimit))return null;
+  const planner=option.kept.find(b=>b.role==='router');
+  if(checkTeam(option.kept,!!(helperLimit||planner)).need||dispatchImageScope(planner||owner)?.blocked)return null;
+  return option;
+ };
+ const validSkip=(undo=false)=>{
+  const team=skipOnce.people.map(b=>find(b.id));
+  return (undo||skipOnce.at===S.providers.gravity?.readonly?.at)&&
+   skipOnce.people.every((b,i)=>team[i]?.parent===b.parent&&team[i]?.name===b.name)&&
+   skipOnce.inputs.every(x=>x.el.value===x.value&&x.el.checked===(x.checked&&!x.omit))&&!!skipOption(team,undo);
+ };
  const desktopAllowed=selected=>{
   const info=S.providers.gravity,prior=S.runs.find(r=>r.id===conversation.follow);
   return !onWindows()&&root===S.root&&!privateRoom()&&!scope.privateMode&&scope.supervisorOnly===supervised()&&
@@ -945,27 +1014,45 @@ function confirmDispatch(dispatch,review=false){
  let isolationReason='';
  const refreshRoute=()=>{
   if(!route)return;
-  const selected=picked(),info=S.providers.gravity,probe=info?.readonly;
+  const selected=picked(),{failed,login,passed}=currentCheck();
   const isolated=!!isolationReason;
-  const age=Date.now()-probe?.at;
-  const recent=Number.isSafeInteger(probe?.at)&&age>=0&&age<60000;
-  const failed=recent&&probe.available===false,login=failed&&probe.reason==='isolated_login';
-  if(!selected.some(b=>b?.provider==='gravity')||changedTeam(selected)||privateRoom()||onWindows()||
-     isolated&&recent&&probe.available===true){route.hidden=true;return}
+  if(!skipOnce&&(!selected.some(b=>b?.provider==='gravity')||changedTeam(selected)||privateRoom()||onWindows()||
+     isolated&&passed)){route.hidden=true;return}
+  const update=(id,text)=>{if($(id).textContent!==text)$(id).textContent=text};
+  const option=skipOnce||skipOption(selected);
+  $('dispatchSkipRow').hidden=skip.hidden=!option;
+  route.classList.toggle('skipOnce',!!skipOnce);
+  if(option){
+   const names=option.omitted.map(b=>b.name).join('、');
+   update('dispatchSkipOnce',skipOnce?'撤销跳过':'本次跳过 Antigravity');
+   update('dispatchSkipHint',skipOnce?'仅本次调整，项目默认不变。撤销后可修改分工。':
+    (helperLimit?'保留隔离、助手和预算。':'保留隔离和预算。')+'本次不派给 '+names+'。');
+   skip.disabled=!!skipOnce&&!validSkip(true);
+   if(skipOnce){
+    accept.disabled=!validSkip();
+    route.classList.toggle('attention',accept.disabled);
+    $('dispatchDesktopRow').hidden=switchRoute.hidden=true;
+    update('dispatchRouteCheck',accept.disabled?
+      (skip.disabled?'成员或权限已变化，请关闭后重新核对分工。':'检查结果已变化，请撤销跳过后重新核对。'):
+      '本次已跳过 '+names+'。保留隔离和调用上限，点「开始派工」才会发送。');
+    if(accept.disabled)return;
+   }
+  }
   const change=desktopOnce!==null;
   const offer=isolated&&helperLimit&&login&&desktopAllowed(selected)&&!!dispatchGoal();
   const risk='Antigravity 桌面会话沿用项目权限并保留对话历史。只读要求由提示词传达，无法强制隔离。';
   const detail=login?'Antigravity 桌面已连接，但隔离环境无法沿用本机登录。无需单独申请只读授权。':
    failed?'Antigravity 上次隔离检查未通过。派工前会重新检查。':'派工前会先检查 Antigravity 的隔离环境，通过后才会调用规划模型。';
   // State packets can arrive while this dialog is open. Announce only changes.
-  const update=(id,text)=>{if($(id).textContent!==text)$(id).textContent=text};
   update('dispatchRouteTitle','已选 '+selected.length+' 位成员 · '+(helperLimit?'临时助手上限 '+helperLimit:'本轮临时助手已关闭'));
   update('dispatchRoles',dispatchRoles(selected));
   $('dispatchRoles').title=selected.map(b=>b.name+' · '+provider(b)).join('、');
+  if(skipOnce)return;
   update('dispatchRouteCheck',isolated?isolationReason+'需要隔离执行。'+detail:
    change?'仅本次改用桌面端，成员和默认设置不变。点「开始派工」后才会发送。':'');
-  update('dispatchRouteScope',!isolated?risk:offer?'仅本次关闭助手。'+risk:
+  update('dispatchRouteScope',!isolated?risk:offer?'保留成员，仅本次关闭助手。'+risk:
    failed?'请改选已通过隔离检查的成员，或保留当前选择重新检查。':'');
+  $('dispatchDesktopRow').hidden=isolated&&!failed;
   switchRoute.hidden=!offer&&!change;
   update('dispatchDesktopOnce',change?'撤销切换':'本次改用桌面端');
   route.classList.toggle('attention',!!(isolated&&failed));
@@ -974,12 +1061,13 @@ function confirmDispatch(dispatch,review=false){
  };
  const updateDefault=rememberDispatchButton(()=>{
   const callLimit=readCallLimit(callInput);
-  if(desktopOnce!==null||callLimit===null||$('overlay').querySelector('[data-act="confirmed"]').disabled)return null;
+  if(skipOnce||desktopOnce!==null||callLimit===null||accept.disabled)return null;
   return {mode:'auto',intent,teamwork,
    router:!routerChoice||routerChoice.disabled?preset.router:routerChoice.checked,
    helperLimit:requestedLimit,callLimit};
  },()=>({leader:owner.id,members:choices.filter(el=>el.checked).map(el=>el.dataset.person)}));
  const checkScope=event=>{
+  if(skipOnce&&event)return refreshRoute();
   intent=$('modalContent').querySelector('input[name="intent"]:checked').value;
   teamwork=$('modalContent').querySelector('input[name="teamwork"]:checked')?.value||'balanced';
   const restriction=routingIssue(picked());
@@ -1020,9 +1108,7 @@ function confirmDispatch(dispatch,review=false){
     (independent?'独立 Router 消耗模型额度。':'')+charges+(helperIssue&&requestedLimit?'本轮已关闭临时子智能体。':'')+helperIssue;
   // The payload confirms the original room sessions. The engine then isolates
   // protected turns, including text work with an intermediate parent.
-  const canIsolate=owner.role==='king'&&selected.every(b=>b&&!b.attached&&b.provider!=='peer');
-  isolationReason=!canIsolate?'':intent!=='deliver'&&writers.length?'文件提案':
-   selected.some(b=>b.parent&&b.parent!==owner.id)?'多级审批':independent?'独立 Router':helperLimit?'临时助手':'';
+  isolationReason=dispatchIsolationReason(selected,intent,helperLimit);
   const isolated=!!isolationReason;
   $('sessionBoundary').textContent=onWindows()||isolated?'':
     selected.some(b=>b?.provider==='gravity')?'Antigravity 桌面会话沿用项目权限，只读要求由提示词传达。':'原会话沿用客户端权限。';
@@ -1041,7 +1127,7 @@ function confirmDispatch(dispatch,review=false){
   const invalid=readCallLimit(callInput)===null;
   callInput.setAttribute('aria-invalid',String(invalid));
   $('callLimitStatus').textContent=invalid?`请输入 0 至 ${maxCalls} 的整数。`:`填 0 沿用 ${maxCalls} 轮安全上限`;
-  $('overlay').querySelector('[data-act="confirmed"]').disabled=!!need||invalid||!!images?.blocked;
+  accept.disabled=!!need||invalid||!!images?.blocked;
   refreshRoute();
   updateDefault();
   for(const el of choices){
@@ -1056,7 +1142,26 @@ function confirmDispatch(dispatch,review=false){
  $('modalContent').addEventListener('change',checkScope);
  if(route){
   route.refresh=refreshRoute;
+  skip.addEventListener('click',()=>{
+   if(skipOnce){
+    if(!validSkip(true))return refreshRoute();
+    for(const x of skipOnce.inputs){x.el.checked=x.checked;x.el.disabled=x.disabled}
+    skipOnce=null;
+   }else{
+    const team=picked(),option=skipOption(team);
+    if(!option)return refreshRoute();
+    const inputs=[...$('modalContent').querySelectorAll('input')].map(el=>({
+     el,value:el.value,disabled:el.disabled,checked:el.checked,omit:option.omitted.some(b=>b.id===el.dataset.person)
+    }));
+    const people=team.map(({id,parent,name})=>({id,parent,name}));
+    skipOnce={people,omitted:option.omitted,at:S.providers.gravity.readonly.at,inputs};
+    for(const x of inputs)if(x.omit)x.el.checked=false;
+   }
+   checkScope();
+   if(skipOnce)for(const x of skipOnce.inputs)x.el.disabled=true;
+  });
   switchRoute.addEventListener('click',()=>{
+   if(skipOnce)return;
    if(desktopOnce!==null){
     requestedLimit=desktopOnce;desktopOnce=null;
    }else{

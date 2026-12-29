@@ -60,6 +60,9 @@
 |---|---|---|
 | 首次接入 | 选项初始为空。换主管后预览同步。能指出起草人和最终答复人。预览与实际组队一致。 | [来源选择](../Tests/Render/sources.js)、[80 种组合](../Tests/test_packed_web.py) |
 | 状态与恢复 | Code 已登录、Desktop 未唤醒可同时成立。能区分账号冲突、目录待确认、桌面可用但隔离受限。检查后不会扩大既有授权。 | [登录检查](../Tests/test_cage_connectivity.py)、[恢复边界](../Tests/test_connection_repair.py) |
+| 桌面默认分工 | 四人默认、无写入、无独立 Router、临时助手为 0 时，本机登录已确认、隔离登录不可用的项目显示「桌面已就绪」。可展开核对隔离诊断。修改成员、权限、项目修订或断开桌面后，旧回执失效。本次任务若另需隔离，复测不能用普通桌面结果解除。 | [合成画面](Antigravity-Desktop.png)、[连接页](../Tests/Render/desktop_setup.js)、[受阻复测](../Tests/Render/connection_repair.js) |
+| 本次保留隔离 | 在临时助手、文件提案、Router 和多级审批场景检查受阻原因。只允许在最新隔离登录失败且团队仍能完成任务时临时跳过无依赖的只读执行者或联络员。确认前能撤销，助手、预算、审批、图片、草稿和项目默认受保护。 | [预览与撤销](../Tests/Render/first_dispatch.js)、[派工前检查](../Tests/test_connections.py) |
+| 引擎与界面联调 | 用模拟客户端执行真实的连接命令，将状态和检查结果交给 WebKit。三种窗口宽度分别回放普通桌面、文件提案和临时助手分工。检查折叠项、受阻原因、草稿与最终派工名单。发送请求由模拟环境拦截，不会到达模型。 | [生成检查结果](../Tests/Render/desktop_routes.py)、[回放与断言](../Tests/Render/desktop_routes.js) |
 | 顶栏入口 | 就绪数量旁可直接修复。箭头只打开详情。展开后仍能看到主要操作，后台刷新保留阅读位置和焦点。只发一条检查请求，不附带草稿、图片或权限变更。 | [顶栏与说明](../Tests/Render/connection_entry.js) |
 | 项目设置 | 四人默认分工遇到助手隔离登录失败。明确选择后保留四人，助手上限从 8 调到 0。撤销恢复原值并复测。其他项目、成员、模型、草稿和历史不变。拒绝过期回执和覆盖后续修改。文件提案、多级审批和独立 Router 仍按引擎判断隔离要求。 | [界面与撤销](../Tests/Render/desktop_setup.js)、[引擎与并发](../Tests/test_desktop_setup.py)、[示例](Project-Setup.png) |
 | 首单分工 | 无项目默认、临时助手上限 8。各走一次先检查和直接派工。受阻后先修复再复测，仍可回到原分工，文字与图片保留。 | [首次派工](../Tests/Render/first_dispatch.js)、[受阻复测](../Tests/Render/connection_repair.js) |

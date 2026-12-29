@@ -17,9 +17,9 @@
     <key>CFBundleIconFile</key>
     <string>SwarmStudio.icns</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6.1</string>
+    <string>1.6.2</string>
     <key>CFBundleVersion</key>
-    <string>22</string>
+    <string>24</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>LSMinimumSystemVersion</key>
